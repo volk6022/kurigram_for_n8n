@@ -1,1 +1,1 @@
-# kurigram_for_n8n
+# Kurigram for n8n
