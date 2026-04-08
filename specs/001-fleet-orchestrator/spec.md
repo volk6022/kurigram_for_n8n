@@ -212,6 +212,14 @@ next task.
   re-run before the account returns to active status.
 - What if a FloodWait exceeds 24 hours? The account MUST remain in `flood`
   status for the full duration; n8n MUST receive the exact expiry timestamp.
+- What if the reserve proxy pool is empty when a proxy fails? The account
+  MUST transition to `sleeping` immediately with an n8n alert indicating no
+  reserve was available; the alert MUST include the failed proxy details to
+  help the administrator procure a replacement.
+- What if a reserve proxy passes health check but fails geo-validation for
+  the affected account? It MUST remain in the reserve pool (available for
+  other accounts) and the next geo-compatible reserve MUST be tried; if none
+  exist, the account transitions to `sleeping`.
 
 ## Requirements *(mandatory)*
 
@@ -220,7 +228,8 @@ next task.
 - **FR-001**: The system MUST accept outbound Telegram action requests from
   n8n via a gateway and return a Task ID synchronously (202 Accepted).
 - **FR-002**: The system MUST deliver task results asynchronously to n8n
-  via HTTP webhook (success, failure, flood, ban, geo-reject events).
+  via HTTP webhook (success, failure, flood, ban, geo-reject events);
+  delivery MUST follow the retry policy defined in FR-024.
 - **FR-003**: The system MUST validate geographic coherence (phone country
   vs. proxy country) before executing any action; CRITICAL mismatches MUST
   reject the task without execution and alert n8n.
@@ -236,7 +245,15 @@ next task.
 - **FR-007**: The system MUST enforce a strict 1-proxy-to-1-account mapping
   with geo-validation on every proxy assignment or reassignment.
 - **FR-008**: The system MUST perform proxy health checks on a 5-minute cycle
-  and transition failing-proxy accounts to `sleeping` with an n8n alert.
+  for all assigned proxies AND all proxies in the reserve pool. When an
+  assigned proxy fails, the system MUST first attempt to assign a healthy
+  reserve proxy to the affected account (geo-validation MUST re-run per
+  FR-003/FR-007). If a healthy geo-compatible reserve proxy is available, the
+  account retains `active` status and n8n receives a proxy-swap webhook. If
+  no healthy reserve proxy is available, the account transitions to `sleeping`
+  and n8n receives a sleeping-alert webhook. A `sleeping` account MUST NOT
+  automatically return to `active`; an administrator MUST explicitly call a
+  reactivate endpoint (see FR-026).
 - **FR-009**: The system MUST resolve Telegram usernames via round-robin
   distribution across available accounts, subject to per-account daily
   limits scaled by account age tier.
@@ -252,7 +269,11 @@ next task.
 - **FR-013**: The system MUST honor all FloodWait durations exactly,
   deferring affected accounts for the specified period without early retry.
 - **FR-014**: The system MUST respect per-account working-hour windows using
-  the proxy's timezone offset (not server time) when scheduling tasks.
+  the proxy's timezone offset (not server time) when scheduling tasks. The
+  system-wide default window is 08:00–22:00 local proxy time. Each account
+  MAY override this window (start hour, end hour) at onboarding or via the
+  admin API. Tasks submitted outside an account's active window MUST be
+  deferred to the next window open, not dropped.
 - **FR-015**: The system MUST expose a fleet status endpoint returning account
   counts grouped by status (active / warmup / flood / sleeping / banned).
 - **FR-016**: The system MUST support migration of existing `.session` files
@@ -265,6 +286,41 @@ next task.
 - **FR-019**: The system MUST support at least 4 outbound use cases with
   distinct warmup schedules: reactions (7 days), join_groups (14 days),
   cold_dm (30 days), inviting (30–60 days).
+- **FR-020**: The gateway API MUST require a static API key on all inbound
+  requests (Bearer token or `X-API-Key` header); requests without a valid
+  key MUST be rejected with HTTP 401 before any processing occurs.
+- **FR-021**: Each account MUST have at most one actively executing task at
+  a time; additional submitted tasks for that account MUST be held in a
+  per-account FIFO queue and executed sequentially after the current task
+  completes, is deferred, or fails.
+- **FR-022**: The system MUST emit structured logs (JSON, stdout) from all
+  components and expose a Prometheus-compatible `/metrics` endpoint and a
+  `/health` liveness probe on the gateway service.
+- **FR-023**: A `banned` account MUST NOT be automatically restored; an
+  administrator MUST explicitly call an un-ban endpoint to transition the
+  account back to `active` status. No further tasks MUST be dispatched to
+  a `banned` account until this endpoint is called.
+- **FR-026**: The system MUST maintain a reserve proxy pool. Reserve proxies
+  MUST be health-checked on the same 5-minute cycle as assigned proxies
+  (FR-008). A reserve proxy MUST NOT be assigned to an account unless it
+  passes geo-validation against that account's phone country. Once a reserve
+  proxy is assigned to an account, it is removed from the reserve pool.
+  Administrators can add proxies to the reserve pool via the admin API.
+  A `sleeping` account (exhausted failover) MUST only return to `active`
+  via an explicit administrator reactivate call, at which point the system
+  MUST validate that the newly assigned proxy is healthy before completing
+  reactivation.
+- **FR-025**: All persistent system state (accounts, tasks, proxies, peers,
+  warmup progress, access hashes) MUST be stored in PostgreSQL. The schema
+  MUST enforce referential integrity via foreign keys and use row-level
+  locking to support concurrent writes from multiple workers without
+  data corruption.
+- **FR-024**: When an outbound webhook delivery to n8n fails (non-2xx response
+  or network unreachable), the system MUST retry with exponential backoff for
+  a maximum of 5 attempts over approximately 15 minutes. After all retries are
+  exhausted, the system MUST mark the webhook delivery as permanently failed,
+  emit a structured log entry with the full payload, and cease further retries
+  for that event.
 
 ### Key Entities
 
@@ -276,8 +332,14 @@ next task.
   username) dispatched by n8n, associated with a specific account, with a
   lifecycle of queued → executing → complete / failed / deferred.
 - **Proxy**: A network proxy record with type (mobile 4G / residential /
-  datacenter), country, ASN, timezone offset, and health status. Bound
-  1:1 to an account.
+  datacenter), country, ASN, timezone offset, and health status. May be
+  in one of two states: *assigned* (bound 1:1 to an account) or *reserve*
+  (unassigned, available for automatic failover). Health is checked every
+  5 minutes regardless of state.
+- **Reserve Proxy Pool**: The set of unassigned, health-checked proxies
+  available for automatic failover when an account's assigned proxy fails.
+  Proxies are added to this pool by administrators and consumed by the
+  failover mechanism.
 - **Peer**: A Telegram entity (user, group, channel). Usernames map globally
   to peer IDs; access hashes are per-account and stored separately.
 - **Warmup Schedule**: The per-use-case progression plan defining allowed
@@ -309,6 +371,9 @@ next task.
   without triggering OOM restarts under normal load.
 - **SC-010**: Warmup cross-messaging logs show no ring patterns and no
   account pair communicating more than once per 2-day window.
+- **SC-011**: The fleet gateway and worker processes achieve 99% monthly
+  uptime (~7 hours maximum unplanned downtime per month) on the single-node
+  Docker Compose deployment.
 
 ## Assumptions
 
@@ -331,3 +396,29 @@ next task.
   orchestration is out of scope for v2.0.
 - api_id pool management (registration on my.telegram.org) is handled
   externally; this system consumes the pool but does not register new api_ids.
+- Telegram session strings are stored as plaintext in the database; no
+  application-level encryption is applied. Access control relies on
+  OS-level filesystem permissions and Docker secrets/env var hygiene.
+  This is a deliberate simplicity tradeoff; encryption-at-rest is out of
+  scope for v2.0.
+- The system-wide default task scheduling window is 08:00–22:00 local proxy
+  time. Individual accounts may override start/end hours; any account without
+  an explicit override inherits the system-wide default.
+- The primary datastore is PostgreSQL. All persistent entities (accounts,
+  tasks, proxies, peers, warmup schedules) are stored in a single
+  PostgreSQL instance deployed as a Docker Compose service.
+
+## Clarifications
+
+### Session 2026-04-08
+
+- Q: How should the gateway API be secured? → A: Static API key — n8n sends a secret header; gateway validates it (FR-020 added).
+- Q: What is the minimum acceptable availability target for the fleet? → A: 99% monthly uptime (~7 h downtime/month acceptable) (SC-011 added).
+- Q: How should the system handle multiple tasks queued for the same account? → A: One active task per account; subsequent submissions wait in FIFO queue (FR-021 added).
+- Q: What internal observability is required beyond n8n webhooks? → A: Structured logs + Prometheus `/metrics` endpoint + `/health` probe (FR-022 added).
+- Q: Can a `banned` account be restored to active status? → A: Manual only — admin calls an explicit un-ban endpoint to restore the account (FR-023 added).
+- Q: What should the system do when an n8n webhook delivery fails (non-2xx or unreachable)? → A: Retry with exponential backoff, up to a fixed maximum (e.g., 5 attempts over ~15 min), then mark delivery failed and log (FR-024 added).
+- Q: How should Telegram session strings be stored in the database? → A: Plaintext — no application-level encryption; access control is delegated to OS/filesystem and Docker secrets (Assumption added).
+- Q: Which database should back the system? → A: PostgreSQL — full ACID, row-level locking, JSON columns (Assumption + FR-025 added).
+- Q: How does a `sleeping` account (proxy failure) return to `active`? → A: Manual only — admin calls a reactivate endpoint. Additionally, before transitioning to `sleeping`, the system MUST attempt automatic failover to a reserve proxy pool; only if no healthy reserve is available does the account become `sleeping` (FR-008 updated, FR-026 added).
+- Q: What is the default working-hour window for task scheduling, and can it be overridden? → A: System-wide default of 08:00–22:00 local proxy time, overridable per account at onboarding or via admin API (FR-014 updated, Assumption added).
