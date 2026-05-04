@@ -1,0 +1,150 @@
+import uuid
+from pydantic import BaseModel, Field
+from typing import Optional
+from fastapi import APIRouter, HTTPException, status
+
+from app.api import deps
+from app.core.constants import AccountStatus, TaskStatus
+from app.db.models import Account, Task
+from app.services.geo_match import GeoMatchValidator, RiskLevel
+
+
+router = APIRouter(prefix="/v1", tags=["actions"])
+
+
+class SendMessagePayload(BaseModel):
+    peer_id: int = Field(..., description="Telegram peer ID to send message to")
+    text: str = Field(..., min_length=1, max_length=4096)
+    reply_to_message_id: Optional[int] = None
+
+
+class JoinGroupPayload(BaseModel):
+    invite_link: str = Field(..., description="Telegram invite link")
+
+
+class ReactPayload(BaseModel):
+    peer_id: int
+    message_id: int
+    reaction: str = "👍"
+
+
+class ResolveUsernamePayload(BaseModel):
+    username: str
+
+
+class InviteToGroupPayload(BaseModel):
+    group_username: str
+    user_peer_id: int
+
+
+class ActionRequest(BaseModel):
+    account_id: int = Field(..., gt=0)
+    action: str = Field(
+        ...,
+        description="Action type: send_message, join_group, react, resolve_username, invite_to_group",
+    )
+    payload: dict = Field(..., description="Action-specific payload")
+    webhook_url: str
+    priority: int = Field(default=5, ge=1, le=10)
+
+
+class ActionResponse(BaseModel):
+    task_id: str
+    status: str = "queued"
+    account_id: int
+
+
+@router.post(
+    "/action", response_model=ActionResponse, status_code=status.HTTP_202_ACCEPTED
+)
+async def create_action(
+    request: ActionRequest,
+    db: deps.GetDB,
+    api_key: deps.VerifyAPIKey,
+):
+    if request.action not in [
+        "send_message",
+        "join_group",
+        "react",
+        "resolve_username",
+        "invite_to_group",
+    ]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid action type",
+        )
+
+    from sqlalchemy import select
+
+    stmt = select(Account).where(Account.id == request.account_id)
+    result = await db.execute(stmt)
+    account = result.scalar_one_or_none()
+
+    if not account:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Account not found"
+        )
+
+    if account.status in [AccountStatus.BANNED, AccountStatus.SLEEPING]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Account status is {account.status}",
+        )
+
+    validator = GeoMatchValidator()
+    geo_result = validator.validate(
+        phone_country=account.phone_country,
+        proxy_country=account.proxy.country if account.proxy else "XX",
+    )
+
+    if geo_result.risk == RiskLevel.CRITICAL:
+        account.status = AccountStatus.SLEEPING
+        await db.commit()
+
+        from app.services.webhook_sender import WebhookSender
+        from app.core.config import get_settings
+
+        settings = get_settings()
+
+        await WebhookSender().send(
+            delivery_id=0,
+            url=settings.N8N_SYSTEM_WEBHOOK_URL,
+            payload={
+                "event": "geo_reject",
+                "account_id": account.id,
+                "phone_country": account.phone_country,
+                "proxy_country": account.proxy.country if account.proxy else "XX",
+                "risk": geo_result.risk,
+            },
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Geographic mismatch: account set to sleeping",
+        )
+
+    task_external_id = str(uuid.uuid4())
+    task = Task(
+        external_id=task_external_id,
+        account_id=request.account_id,
+        task_type=request.action,
+        payload=request.payload,
+        status=TaskStatus.QUEUED,
+        webhook_url=request.webhook_url,
+        priority=request.priority,
+    )
+    db.add(task)
+    await db.commit()
+    await db.refresh(task)
+
+    from arq import create_pool
+    from app.core.config import get_settings
+
+    settings = get_settings()
+
+    pool = await create_pool(settings.REDIS_URL)
+    await pool.enqueue_job(request.action, task_id=task.id)
+
+    return ActionResponse(
+        task_id=task_external_id, status="queued", account_id=request.account_id
+    )
