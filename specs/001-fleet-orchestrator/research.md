@@ -26,6 +26,20 @@
 - Telethon: Different API surface, asyncio-native, but `StringSession` stateless pattern is possible. Switching cost is high; kurigram is already validated in the v1 codebase.
 - gram.js / tdlib: Node.js / C++ — wrong language for the stack.
 
+**Python error class names** (import from `pyrogram.errors`):
+- `FloodWait` — `e.value` holds wait seconds (`e.x` was deprecated in older Pyrogram versions)
+- `Unauthorized` — session revoked or invalid auth key
+- `UserDeactivated` — account permanently deleted/banned by Telegram
+- `ChatWriteForbidden` — account cannot post in this chat
+- `PeerIdInvalid` — Python class name for `PEER_ID_INVALID` Telegram error code (the string form is used only in webhook `error_code` payloads)
+
+```python
+from pyrogram.errors import (
+    FloodWait, Unauthorized, UserDeactivated,
+    PeerIdInvalid, ChatWriteForbidden,
+)
+```
+
 ---
 
 ## 3. GeoIP Resolution: MaxMind GeoLite2 vs ip-api.com
@@ -103,6 +117,51 @@
 **Decision**: Per-account `work_start` / `work_end` (UTC time columns) stored as integers (hour 0–23). Proxy timezone offset (`proxy_tz_offset` in seconds) used to compute local time. Tasks submitted outside the window are deferred — kept in `queued` state with `deferred_until` set to next window open.
 **Rationale**: Using UTC storage + tz_offset at check time avoids storing local times that change with DST. The check runs in `base_task.py` (BaseTask) before any action. If `deferred_until` is set and not yet expired, the task stays in the queue.
 **Default window**: 08:00–22:00 local proxy time (28,800 – 79,200 seconds from midnight in proxy tz). Stored as system config; per-account override replaces the default.
+
+**Important kurigram constraint**: `proxy_tz_offset` is used ONLY by `WorkingHoursGuard` for task scheduling. It is NOT passed to kurigram's `initConnection` — kurigram (Pyrogram fork) does not expose a `tz_offset` parameter on the `Client` constructor. The `initConnection` TL call is handled internally by the library. Timezone coherence for Telegram's anti-fraud system is achieved via `lang_code` + `system_lang_code` fingerprint fields, not a timezone parameter.
+
+---
+
+## 11. Access Hash Extraction from kurigram Session
+
+**Decision**: Extract peer `access_hash` values from kurigram's in-memory storage before closing the client connection, using `await client.resolve_peer(peer_id)` per encountered peer.
+
+**Rationale**: In kurigram/Pyrogram, `access_hash` values are NOT exposed as attributes on `Message`, `User`, or `Chat` response objects. They are stored internally in `Client.storage` (in-memory session). When `StatelessManager` closes the client via `async with client: ...`, the in-memory storage is discarded unless explicitly flushed first.
+
+**Implementation approach** in `StatelessManager.execute()`:
+1. After the task action completes (while `async with client` block is still active):
+2. For each `peer_id` encountered in the response (`msg.from_user.id`, `msg.chat.id`), call `peer = await client.resolve_peer(peer_id)` — returns an `InputPeer` object containing `access_hash`.
+3. Upsert each `(account_id, peer_id, access_hash)` into `peer_access_hashes` table.
+4. `PeerCollector.collect_from_response(account_id, message)` extracts all peer_ids from the response, calls `resolve_peer()` for each, and writes to PostgreSQL.
+
+**Watcher passive collection**: Watcher sessions are long-lived. The update handler calls `client.resolve_peer()` for every `from_user.id` and `chat.id` seen in incoming updates and upserts to DB immediately.
+
+**On `PeerIdInvalid`**: Delete the `(account_id, peer_id)` row from `peer_access_hashes` and enqueue a `resolve_username` task (FR-010).
+
+**Alternatives considered**:
+- Direct `client.storage` dict access: Undocumented internal API; breaks across kurigram versions. `resolve_peer()` is the stable public interface.
+- Collect from raw `update` objects only: Updates don't always include the full `InputPeer` with `access_hash`; `resolve_peer()` ensures the in-memory storage is queried correctly.
+
+---
+
+## 12. Testing Framework & TDD Strategy
+
+**Decision**: pytest + pytest-asyncio (`asyncio_mode="auto"`) as the sole test runner; TDD (test-first) as the mandatory development discipline per FR-027 and Constitution Principle VII.
+
+**Rationale**: pytest-asyncio is the de-facto standard for testing asyncio Python code. `asyncio_mode="auto"` removes the need for `@pytest.mark.asyncio` on every test function. Set in `pyproject.toml` under `[tool.pytest.ini_options]`.
+
+**No mocks for persistence**: Integration tests use real PostgreSQL 15 and Redis 7 instances via Docker Compose `--profile test`. This validates actual query behaviour, partition routing, and Redis TTL semantics — things mocks hide. Only outbound HTTP calls (webhook delivery) are intercepted using `respx`.
+
+**Test data factories**: `factory-boy` generates consistent, realistic test fixtures. `AccountFactory` produces accounts with valid fingerprints and geo-matched proxies using the same production validators, ensuring test data is always internally consistent.
+
+**Coverage gate**: `pytest --cov=fleet_manager/app --cov-fail-under=80`. Excluded: `db/models.py` (schema declarations), `migrations/`, `scripts/`. New business logic should target 90%+.
+
+**TDD cycle enforced via task ordering**: In `tasks.md`, test tasks appear before implementation tasks in each user story phase. Test naming convention: `test_s<story>_sc<scenario>_<brief_name>` for acceptance scenarios; `test_<module>_<behaviour>` for unit tests.
+
+**Alternatives considered**:
+- unittest: Verbose, no native async support. pytest is the ecosystem standard.
+- pytest-mock + SQLite in-memory: SQLite lacks PostgreSQL partitioning, `SKIP LOCKED`, and JSONB — mock persistence violates constitution.
+- hypothesis: Property-based testing is valuable but out of scope for v2.0 initial build.
 
 ---
 

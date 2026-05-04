@@ -1,37 +1,26 @@
 <!--
 SYNC IMPACT REPORT
 ==================
-Version change:       N/A (initial fill from template) → 1.0.0
-Bump type:            MINOR — first concrete content; all sections filled, 6 principles defined.
+Version change:       1.0.0 → 1.1.0
+Bump type:            MINOR — Principle VII added; Principle II corrected (tz_offset claim removed).
 
 Principles added:
-  I.   Stateless Worker Execution          (new)
-  II.  Geo-Coherence Enforcement           (new)
-  III. Device Fingerprint Immutability     (new)
-  IV.  Access Hash Isolation               (new)
-  V.   Rate Limit Compliance & Adaptive Warmup (new)
-  VI.  Proxy Isolation (1:1 Rule)          (new)
+  VII. Test-First Development (TDD)         (new — 2026-05-04)
 
-Sections added:
-  - Infrastructure & Capacity Constraints  (new)
-  - n8n Integration Contract               (new)
-  - Governance                             (already in template, now filled)
-
-Sections removed:
-  - [SECTION_2_NAME] / [SECTION_3_NAME] placeholders replaced by concrete sections above.
-
-Templates reviewed:
-  ✅ .specify/templates/plan-template.md     — Constitution Check section uses dynamic
-                                               placeholder; no hardcoded principle names.
-                                               No update required.
-  ✅ .specify/templates/spec-template.md     — No constitution references. No update required.
-  ✅ .specify/templates/tasks-template.md    — No constitution references. No update required.
-  ✅ .specify/templates/agent-file-template.md — No constitution references. No update required.
-  ✅ .specify/templates/checklist-template.md  — Not read (not in commands dir); verify manually
-                                               if checklist references old principle names.
+Principles modified:
+  II.  Geo-Coherence Enforcement            (corrected: removed invalid `tz_offset` in initConnection claim;
+                                             kurigram does not expose this parameter. Replaced with correct
+                                             guidance: proxy_tz_offset used only by WorkingHoursGuard.)
 
 Deferred TODOs:
-  None — all fields resolved from project documentation (fleet_orchestrator_v2.md).
+  None.
+
+---
+
+Previous entry (1.0.0):
+Version change:       N/A (initial fill from template) → 1.0.0
+Bump type:            MINOR — first concrete content; all sections filled, 6 principles defined.
+Principles added:     I–VI (all new at 1.0.0)
 -->
 
 # Kurigram for n8n Constitution
@@ -63,8 +52,11 @@ Every account action MUST pass `GeoMatchValidator` before execution is attempted
 - **HIGH** and **WARNING** results MUST be logged; execution may proceed at reduced
   priority with monitoring.
 
-`tz_offset` derived from GeoIP MUST be passed into `initConnection` parameters for
-every MTProto session to maintain timezone coherence.
+`proxy_tz_offset` derived from GeoIP MUST be stored on the account record and used by
+`WorkingHoursGuard` to compute the account's local time for task scheduling. It is NOT
+passed to kurigram's `Client` constructor (kurigram handles `initConnection` internally).
+Timezone coherence for Telegram's fingerprint is achieved via `lang_code` and
+`system_lang_code` fields, which MUST match the proxy's geographic region.
 
 **Rationale**: Geographic inconsistency between phone number origin and proxy location
 is among the highest-probability Telegram ban triggers. Enforcement at the gateway
@@ -187,6 +179,27 @@ non-negotiable:
   each trigger a distinct, structured webhook notification to n8n immediately for
   workflow-level handling (no silent failures).
 
+### VII. Test-First Development (TDD)
+
+Every feature implementation MUST follow the red-green-refactor TDD cycle.
+
+- A failing automated test MUST exist for each acceptance scenario in `spec.md`
+  BEFORE any corresponding implementation code is written.
+- Integration tests MUST use real PostgreSQL and Redis instances. Mocking the
+  persistence layer (SQLAlchemy session, Redis client) is PROHIBITED — use the
+  test-profile Docker services instead.
+- Minimum line coverage for `services/`, `workers/`, `watchers/`, and `api/`
+  modules MUST be 80%. The CI pipeline MUST fail if coverage drops below this threshold.
+- Test functions MUST follow the naming convention:
+  `test_s<story_number>_sc<scenario_number>_<brief_name>` for user-story tests,
+  or `test_<module>_<behaviour>` for unit tests.
+- Outbound HTTP calls (webhook delivery) are the only permitted mock target;
+  use `respx` to intercept `httpx` requests in tests.
+
+**Rationale**: TDD prevents specification drift — the tests are the machine-readable
+form of the acceptance criteria. When a test exists before the code, the spec is
+continuously verified and cannot silently diverge from the implementation.
+
 ## Governance
 
 This constitution supersedes all other development practices, verbal agreements, and
@@ -204,8 +217,8 @@ this constitution with an appropriate version bump per the versioning policy bel
 
 **Compliance review**: All PRs modifying `app/services/`, `app/workers/`,
 `app/watchers/`, or `app/api/` MUST include a Constitution Check section in the
-associated plan document, verifying compliance with all six Core Principles.
+associated plan document, verifying compliance with all seven Core Principles.
 Exceptions (intentional principle violations justified by necessity) MUST be
 documented in the Complexity Tracking table of the relevant plan.
 
-**Version**: 1.0.0 | **Ratified**: 2026-04-08 | **Last Amended**: 2026-04-08
+**Version**: 1.1.0 | **Ratified**: 2026-04-08 | **Last Amended**: 2026-05-04

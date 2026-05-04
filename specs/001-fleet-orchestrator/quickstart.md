@@ -11,7 +11,11 @@ This guide gets the fleet running locally via Docker Compose and walks through o
 
 - Docker + Docker Compose v2
 - MaxMind GeoLite2 databases: `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` (free account at maxmind.com)
-- At least one Telegram session string (use [kurigram's `pyrogram.compose`](https://docs.kurigram.xyz/) or the `scripts/gen_session.py` helper)
+- At least one Telegram session string — generate with:
+  ```bash
+  python scripts/gen_session.py
+  ```
+  (Runs an interactive kurigram client and calls `await client.export_session_string()`; prints the string to copy into your account record.)
 - A SOCKS5 proxy with known country
 
 ---
@@ -45,13 +49,35 @@ REDIS_URL=redis://redis:6379/0
 # Gateway
 API_KEY=your-secret-api-key-here
 
-# n8n default webhook (optional system-wide fallback)
-N8N_WEBHOOK_BASE_URL=https://your-n8n.example.com/webhook
+# n8n system-wide webhook (REQUIRED — receives ban/proxy/warmup system events)
+N8N_SYSTEM_WEBHOOK_URL=https://your-n8n.example.com/webhook/fleet-system-events
 
 # GeoIP
 GEOIP_CITY_DB_PATH=/app/GeoLite2-City.mmdb
 GEOIP_ASN_DB_PATH=/app/GeoLite2-ASN.mmdb
 ```
+
+---
+
+## 1b. Connect to n8n Docker Network
+
+If n8n runs in its own Docker Compose stack, the fleet gateway must share a Docker
+network with it for webhook delivery to work locally. Add to `docker-compose.yml`:
+
+```yaml
+networks:
+  n8n_default:
+    external: true
+
+services:
+  gateway:
+    networks:
+      - default
+      - n8n_default
+```
+
+Then set `N8N_SYSTEM_WEBHOOK_URL` (and per-task `webhook_url` values) to
+`http://n8n:5678/webhook/...` using the internal Docker hostname instead of `localhost`.
 
 ---
 
@@ -220,6 +246,52 @@ Key metrics to watch:
 - `fleet_tasks_completed_total{result="success"}` — task success rate
 - `fleet_watcher_sessions_active` — current watcher load
 - `fleet_proxy_health_failures_total` — proxy issues
+
+---
+
+## 11. Running Tests
+
+### Start test-profile services (dedicated test DB)
+
+```bash
+docker compose --profile test up -d postgres_test redis
+docker compose exec gateway alembic -x db=test upgrade head
+```
+
+### Unit tests (no external services required)
+
+```bash
+docker compose exec gateway pytest tests/unit/ -v
+```
+
+### Integration tests (requires PostgreSQL + Redis)
+
+```bash
+docker compose exec gateway pytest tests/integration/ -v
+```
+
+### Contract tests (schema validation only)
+
+```bash
+docker compose exec gateway pytest tests/contracts/ -v
+```
+
+### Full suite with coverage gate
+
+```bash
+docker compose exec gateway pytest \
+  --cov=fleet_manager/app \
+  --cov-report=term-missing \
+  --cov-fail-under=80
+```
+
+### TDD workflow (red → green → refactor)
+
+1. Write a failing test for the acceptance scenario (`test_s<N>_sc<M>_<name>`)
+2. Run `pytest tests/unit/test_<module>.py::test_<name> -x` — confirm it fails (red)
+3. Write minimum implementation to pass (green)
+4. Refactor, keeping the test green
+5. Commit test + implementation together
 
 ---
 

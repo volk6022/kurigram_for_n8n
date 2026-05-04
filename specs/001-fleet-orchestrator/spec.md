@@ -23,6 +23,10 @@ Everything else depends on this working correctly.
 receive a success webhook with a Telegram message ID within a defined SLA,
 independently of watcher or warmup subsystems.
 
+> **TDD Note**: Each scenario below is a test specification. Implementation of this story
+> MUST NOT begin until the corresponding test functions exist and are failing (red phase).
+> Test naming: `test_s1_sc<N>_<brief_name>` in `tests/integration/test_task_dispatch.py`.
+
 **Acceptance Scenarios**:
 
 1. **Given** an active account with matching geo-proxy and completed warmup,
@@ -64,6 +68,10 @@ account, an incoming Telegram message triggers a webhook to n8n containing
 sender info, message text, and account identifier, within 5 seconds of
 receipt.
 
+> **TDD Note**: Each scenario below is a test specification. Implementation of this story
+> MUST NOT begin until the corresponding test functions exist and are failing (red phase).
+> Test naming: `test_s2_sc<N>_<brief_name>` in `tests/integration/test_watcher_webhook.py`.
+
 **Acceptance Scenarios**:
 
 1. **Given** an active account enrolled in watcher rotation,
@@ -100,6 +108,10 @@ first line of defence.
 **Independent Test**: After submitting a valid session string, phone number,
 proxy URL, and use case, the account appears in the system with validated
 geo status, a unique device fingerprint, and warmup_tier set to `fresh`.
+
+> **TDD Note**: Each scenario below is a test specification. Implementation of this story
+> MUST NOT begin until the corresponding test functions exist and are failing (red phase).
+> Test naming: `test_s3_sc<N>_<brief_name>` in `tests/integration/test_onboarding.py`.
 
 **Acceptance Scenarios**:
 
@@ -139,6 +151,10 @@ critical process.
 reaches warmup_tier=`ready` after 7 days of correctly scheduled warmup
 actions, with n8n receiving a webhook at each phase transition.
 
+> **TDD Note**: Each scenario below is a test specification. Implementation of this story
+> MUST NOT begin until the corresponding test functions exist and are failing (red phase).
+> Test naming: `test_s4_sc<N>_<brief_name>` in `tests/integration/test_warmup_pipeline.py`.
+
 **Acceptance Scenarios**:
 
 1. **Given** an account at warmup_tier=`fresh`,
@@ -175,6 +191,10 @@ can go unnoticed, consuming resources and polluting workflow results.
 Telegram, the system marks it `banned` within the current task cycle and
 delivers a structured alert webhook to n8n before the worker processes the
 next task.
+
+> **TDD Note**: Each scenario below is a test specification. Implementation of this story
+> MUST NOT begin until the corresponding test functions exist and are failing (red phase).
+> Test naming: `test_s5_sc<N>_<brief_name>` in `tests/integration/test_proxy_failover.py`.
 
 **Acceptance Scenarios**:
 
@@ -320,7 +340,19 @@ next task.
   a maximum of 5 attempts over approximately 15 minutes. After all retries are
   exhausted, the system MUST mark the webhook delivery as permanently failed,
   emit a structured log entry with the full payload, and cease further retries
-  for that event.
+  for that event. System-initiated events (ban alerts, geo-mismatch rejections,
+  proxy failures, warmup transitions) not tied to a specific task submission
+  MUST be delivered to the URL configured in `N8N_SYSTEM_WEBHOOK_URL`. This
+  environment variable MUST be set and non-empty; the system MUST refuse to
+  start if it is absent.
+- **FR-027**: The implementation MUST follow Test-Driven Development (TDD)
+  discipline. Automated tests covering each acceptance scenario defined in
+  this specification MUST be written and failing (red) before the corresponding
+  implementation code is added. Each Given/When/Then acceptance scenario maps
+  to exactly one test function named `test_s<story>_sc<scenario>_<brief_name>`.
+  Integration tests MUST use real PostgreSQL and Redis instances; mocking the
+  persistence layer is prohibited. Minimum test coverage for `services/`,
+  `workers/`, `watchers/`, and `api/` modules is 80%.
 
 ### Key Entities
 
@@ -407,6 +439,10 @@ next task.
 - The primary datastore is PostgreSQL. All persistent entities (accounts,
   tasks, proxies, peers, warmup schedules) are stored in a single
   PostgreSQL instance deployed as a Docker Compose service.
+- The `N8N_SYSTEM_WEBHOOK_URL` environment variable is configured at
+  deployment time and points to a valid n8n webhook endpoint capable of
+  receiving system-event payloads (ban alerts, proxy failures, warmup
+  transitions). The system will not start without this variable set.
 
 ## Clarifications
 

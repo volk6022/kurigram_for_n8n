@@ -21,15 +21,36 @@ Build a stateless Telegram fleet orchestration system for up to 10,000 accounts,
 - `phonenumbers` — phone country extraction
 - `alembic` — database migrations
 - `prometheus-client` — `/metrics` endpoint
-- `httpx` — outbound webhook delivery with retry
+- `httpx` — outbound webhook delivery with retry; async HTTP client in tests
+- `pytest >= 8.x` + `pytest-asyncio` + `pytest-cov` — TDD test runner + coverage
+- `factory-boy` — Account, Proxy, Task test fixtures using production validators
+- `respx` — mock outbound `httpx` calls (webhook delivery tests only)
 
 **Storage**: PostgreSQL 15 (accounts, tasks, peers, access hashes, proxies, webhook deliveries) + Redis 7 (ARQ queues, peer cache u2p:{username}, rate-limit counters, proxy health flags)
-**Testing**: pytest + pytest-asyncio; integration tests hit real PostgreSQL + Redis (no mocks for persistence layer per constitution)
+**Testing**: pytest + pytest-asyncio (`asyncio_mode="auto"`); TDD (test-first) per FR-027 and Principle VII; integration tests hit real PostgreSQL + Redis (no mocks for persistence layer per constitution); coverage gate ≥80% on services/workers/watchers/api
 **Target Platform**: Linux server, single-node Docker Compose
 **Project Type**: Multi-container web-service (gateway + workers + watchers + postgres + redis)
 **Performance Goals**: 95% action success rate (SC-001); <5 s inbound webhook delivery (SC-002); 300 simultaneous watcher sessions ≤ 10 GB RAM (SC-009)
 **Constraints**: 6 CPU / 10 GB RAM hard limit (no overrun without capacity review); max 2 ARQ workers; max 300 watcher sessions (4 processes × 75 accounts); per-account FIFO queue (one active task at a time)
 **Scale/Scope**: 10,000 account records; 1,000 active watcher pool rotating in 2–4 h cycles; 50–100 api_id pool; 10-partition peer_access_hashes table
+
+## Testing Strategy
+
+**Approach**: Test-Driven Development — tests written first (failing/red), then implementation to make them pass (green), then refactor. Mandated by FR-027 and Principle VII.
+
+| Layer | Scope | Isolation | Key tools |
+|-------|-------|-----------|-----------|
+| Unit | Single class/function | No I/O; pure logic | pytest, pytest-asyncio |
+| Integration | Full request cycle | Real PostgreSQL + Redis (Docker) | pytest, httpx.AsyncClient |
+| Contract | Pydantic schema validation | In-memory only | pytest |
+
+**TDD cycle per task**: (1) Write failing test → (2) confirm red → (3) implement minimum code → (4) confirm green → (5) refactor → (6) commit test + implementation together.
+
+**Coverage gate**: `pytest --cov=fleet_manager/app --cov-fail-under=80` must pass in CI. Excluded from coverage: `db/models.py`, `migrations/`, `scripts/`.
+
+**Acceptance test naming**: `test_s<story>_sc<scenario>_<brief_name>` maps each Given/When/Then block in spec.md to one test function.
+
+**Outbound HTTP mocking**: Only `httpx` calls (webhook delivery) are intercepted via `respx`. All persistence (PostgreSQL, Redis) uses real services.
 
 ## Constitution Check
 
@@ -40,11 +61,13 @@ Build a stateless Telegram fleet orchestration system for up to 10,000 accounts,
 | I. Stateless Worker Execution | ✅ PASS | Workers are ARQ tasks: load session_string + fingerprint from PostgreSQL at start, create kurigram client, execute, flush collected peer data, close connection. No persistent Telegram sessions in workers. `StatelessManager` loads and saves state within each task context. |
 | II. Geo-Coherence Enforcement | ✅ PASS | `GeoMatchValidator` is called in the gateway before any task is enqueued (FR-003). CRITICAL result (country mismatch) rejects task, sets account to `sleeping`, fires alert webhook. FR-007 and FR-008 require geo-revalidation on every proxy (re)assignment. |
 | III. Device Fingerprint Immutability | ✅ PASS | `DeviceFingerprintGenerator` assigns fingerprint once at account creation from `device_combos.json`. FR-006 explicitly forbids post-creation modification. Database column immutability enforced via application-layer guard + DB trigger. |
-| IV. Access Hash Isolation | ✅ PASS | `peer_access_hashes` is per-account, partitioned by `account_id` (10 partitions). FR-010 forbids sharing across accounts. `access_hash` never stored in Redis. `PEER_ID_INVALID` triggers immediate invalidation of `(account_id, peer_id)` row and re-resolution task. |
+| IV. Access Hash Isolation | ✅ PASS | `peer_access_hashes` is per-account, partitioned by `account_id` (10 partitions). FR-010 forbids sharing across accounts. `access_hash` never stored in Redis. `PeerIdInvalid` error triggers immediate invalidation of `(account_id, peer_id)` row and re-resolution task. Extraction via `client.resolve_peer()` before connection close (see research.md item 11). |
 | V. Rate Limit Compliance & Adaptive Warmup | ✅ PASS | FR-011 through FR-014 mandate warmup pipeline completion before full workload. FR-013 requires exact FloodWait honoring. Redis rate-limit counters (`rate:resolve:{account_id}`, `rate:msg:{account_id}`) enforced at worker level. Anti-ring rule enforced in warmup scheduler (FR-017). |
 | VI. Proxy Isolation (1:1 Rule) | ✅ PASS | FR-007 mandates strict 1-proxy-1-account mapping. FR-008 mandates 5-min health checks on all assigned + reserve proxies. FR-026 defines reserve pool with geo-revalidation before assignment. `sleeping` accounts require explicit admin reactivation. |
 
-**Constitution Check Result**: ALL 6 PRINCIPLES PASS. No violations. No Complexity Tracking entries required.
+| VII. Test-First Development | ✅ PASS | FR-027 mandates TDD. `tasks.md` organises test tasks before implementation tasks in every user story phase. Coverage gate ≥80% enforced in CI via `pytest --cov-fail-under=80`. |
+
+**Constitution Check Result**: ALL 7 PRINCIPLES PASS. No violations. No Complexity Tracking entries required.
 
 **Post-Phase 1 re-check**: See end of Phase 1 section.
 
@@ -91,7 +114,7 @@ fleet_manager/
 │   │   ├── warmup.py           # WarmupPipeline: scheduler, tier progression, phase webhooks
 │   │   ├── peer_resolver.py    # PeerResolver: round-robin resolve, cache lookup, hash collection
 │   │   ├── webhook_sender.py   # WebhookSender: delivery with exponential backoff (FR-024)
-│   │   ├── stateless_manager.py # StatelessManager: load/save account state per task
+│   │   ├── stateless_manager.py # StatelessManager: load/save account state per task; PeerCollector flush via client.resolve_peer() before close
 │   │   └── humanizer.py        # HumanBehaviorSimulator: random delays, typing simulation
 │   ├── workers/
 │   │   ├── arq_settings.py     # ARQ worker configuration
@@ -99,6 +122,7 @@ fleet_manager/
 │   │   ├── join_group.py       # Task: join group/channel
 │   │   ├── react.py            # Task: send reaction
 │   │   ├── resolve_username.py # Task: resolve username (round-robin dispatch)
+│   │   ├── invite_to_group.py  # Task: invite user to group/channel
 │   │   └── base_task.py        # Base: geo-check, working-hours check, flood check
 │   └── watchers/
 │       ├── watcher_process.py  # Process entry point: 75 accounts per process
@@ -107,19 +131,29 @@ fleet_manager/
 ├── data/
 │   └── device_combos.json      # Validated device combinations + weights
 ├── scripts/
-│   └── migrate_sessions.py     # Import .session files → accounts table
+│   ├── migrate_sessions.py     # Import .session files → accounts table
+│   └── gen_session.py          # Interactive helper: export kurigram session_string via client.export_session_string()
 ├── migrations/                 # Alembic migration scripts
 │   └── env.py
 ├── tests/
-│   ├── integration/            # Real PostgreSQL + Redis
-│   │   ├── test_onboarding.py
-│   │   ├── test_task_dispatch.py
-│   │   ├── test_proxy_failover.py
-│   │   └── test_warmup_pipeline.py
-│   └── unit/
-│       ├── test_geo_match.py
-│       ├── test_fingerprint.py
-│       └── test_peer_resolver.py
+│   ├── conftest.py                         # Fixtures: db_session, redis_client, test account factory, async_client
+│   ├── factories.py                        # factory-boy: AccountFactory, ProxyFactory, TaskFactory
+│   ├── unit/                               # Pure-logic, no I/O
+│   │   ├── test_geo_match.py               # GeoMatchValidator risk levels
+│   │   ├── test_fingerprint.py             # DeviceFingerprintGenerator uniqueness + immutability
+│   │   ├── test_peer_resolver.py           # Round-robin logic, rate-limit enforcement
+│   │   ├── test_working_hours.py           # WorkingHoursGuard tz-offset scheduling
+│   │   ├── test_warmup_schedule.py         # Tier progression, anti-ring BFS, pair cooldown
+│   │   └── test_webhook_sender.py          # Retry schedule, backoff timing, failure logging
+│   ├── integration/                        # Real PostgreSQL + Redis; naming: test_s<N>_sc<M>_*
+│   │   ├── test_onboarding.py              # Story 3 acceptance scenarios
+│   │   ├── test_task_dispatch.py           # Story 1 acceptance scenarios
+│   │   ├── test_proxy_failover.py          # Story 5 acceptance scenarios
+│   │   ├── test_warmup_pipeline.py         # Story 4 acceptance scenarios
+│   │   └── test_watcher_webhook.py         # Story 2 acceptance scenarios
+│   └── contracts/                          # Pydantic schema validation only
+│       ├── test_gateway_request_schemas.py
+│       └── test_webhook_event_schemas.py
 ├── docker-compose.yml          # Services: gateway, worker×2, watcher×4, postgres, redis
 ├── Dockerfile
 ├── pyproject.toml

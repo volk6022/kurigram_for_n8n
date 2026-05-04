@@ -172,7 +172,8 @@ CREATE TABLE tasks (
     external_id     UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),  -- returned to n8n
     account_id      BIGINT NOT NULL REFERENCES accounts(id),
     task_type       VARCHAR(30) NOT NULL,
-                    -- send_message | join_group | react | resolve_username | warmup_action
+                    -- send_message | join_group | react | resolve_username | invite_to_group | warmup_action
+                    -- NOTE: warmup_action is generated internally only; POST /v1/action rejects this type.
     payload         JSONB NOT NULL,            -- action-specific parameters
     status          VARCHAR(20) NOT NULL DEFAULT 'queued',
                     -- queued | executing | complete | failed | deferred
@@ -227,6 +228,9 @@ queued ──worker claims──▶ executing ──success──▶ complete
 
 # resolve_username
 {"username": "str", "requester_task_id": "int"}
+
+# invite_to_group
+{"group": "str", "user_username": "str"}
 ```
 
 ---
@@ -341,6 +345,11 @@ CREATE INDEX idx_wcp_target ON warmup_cross_pairs(target_id, communicated_at);
 ---
 
 ## 9. WarmupSchedule (code constant, not a DB table)
+
+> **Authoritative source**: The `WARMUP_SCHEDULES` constant below takes precedence over
+> the summary tier-table in `fleet_orchestrator_v2.md`. The v2.md table omits the `ready`
+> phase day-count and uses slightly different per-phase breakdowns. The totals (7/14/30/45 days)
+> are identical; only the per-tier distribution differs. Implement from this file.
 
 ```python
 WARMUP_SCHEDULES = {
