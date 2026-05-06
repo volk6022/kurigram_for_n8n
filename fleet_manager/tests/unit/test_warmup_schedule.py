@@ -72,42 +72,34 @@ def test_warmup_schedule_ready_transitions_account_to_active():
     assert actions
 
 
-def test_warmup_anti_ring_bfs_detects_cycle():
+@pytest.mark.asyncio
+async def test_warmup_anti_ring_bfs_detects_cycle():
     pipeline = WarmupPipeline()
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
 
     class MockResult:
-        def scalars(self):
-            return self
-
         def all(self):
-            return [
-                type(
-                    "obj", (object,), {"source_account_id": 2, "target_account_id": 1}
-                )()
-            ]
+            return [(1,)]  # node 2 has outgoing edge to 1 (= source)
 
-    mock_db.execute = MagicMock(return_value=MockResult())
+    mock_db.execute = AsyncMock(return_value=MockResult())
 
-    assert pipeline._would_form_ring(1, 2, mock_db) is True
+    assert await pipeline._would_form_ring(1, 2, mock_db) is True
 
 
-def test_warmup_anti_ring_bfs_allows_tree():
+@pytest.mark.asyncio
+async def test_warmup_anti_ring_bfs_allows_tree():
     pipeline = WarmupPipeline()
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
 
     class MockResult:
-        def scalars(self):
-            return self
-
         def all(self):
             return []
 
-    mock_db.execute = MagicMock(return_value=MockResult())
+    mock_db.execute = AsyncMock(return_value=MockResult())
 
-    assert pipeline._would_form_ring(1, 2, mock_db) is False
+    assert await pipeline._would_form_ring(1, 2, mock_db) is False
 
 
 @pytest.mark.asyncio

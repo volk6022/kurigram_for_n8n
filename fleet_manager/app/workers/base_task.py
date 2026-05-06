@@ -1,8 +1,9 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.core.constants import AccountStatus, TaskStatus
 from app.core.config import get_settings
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 class BaseTask:
     @staticmethod
     async def prepare(ctx, account_id: int, db) -> Optional[dict]:
-        stmt = select(Account).where(Account.id == account_id)
+        stmt = select(Account).options(selectinload(Account.proxy)).where(Account.id == account_id)
         result = await db.execute(stmt)
         account = result.scalar_one_or_none()
 
@@ -44,7 +45,7 @@ class BaseTask:
             )
             return None
 
-        if account.flood_until and account.flood_until > datetime.utcnow():
+        if account.flood_until and account.flood_until > datetime.now(timezone.utc):
             logger.info(f"account_{account_id}_flood_until_{account.flood_until}")
             return None
 
@@ -52,8 +53,6 @@ class BaseTask:
         allowed, deferred_until = guard.check(account, datetime.utcnow())
 
         if not allowed and deferred_until:
-            account.status = AccountStatus.DEFERRED
-
             stmt = (
                 select(Task)
                 .where(Task.account_id == account_id, Task.status == TaskStatus.QUEUED)

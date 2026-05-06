@@ -75,8 +75,9 @@ async def create_action(
         )
 
     from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
 
-    stmt = select(Account).where(Account.id == request.account_id)
+    stmt = select(Account).options(selectinload(Account.proxy)).where(Account.id == request.account_id)
     result = await db.execute(stmt)
     account = result.scalar_one_or_none()
 
@@ -138,11 +139,12 @@ async def create_action(
     await db.refresh(task)
 
     from arq import create_pool
+    from arq.connections import RedisSettings
     from app.core.config import get_settings
 
     settings = get_settings()
 
-    pool = await create_pool(settings.REDIS_URL)
+    pool = await create_pool(RedisSettings.from_dsn(settings.REDIS_URL))
     await pool.enqueue_job(request.action, task_id=task.id)
 
     return ActionResponse(

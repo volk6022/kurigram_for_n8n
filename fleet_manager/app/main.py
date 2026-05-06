@@ -3,7 +3,7 @@ from fastapi import FastAPI
 
 from app.core.config import get_settings
 from app.core import logging as app_logging
-from app.api.v1 import actions
+from app.api.v1 import actions, fleet
 
 
 @asynccontextmanager
@@ -46,6 +46,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(actions.router)
+    app.include_router(fleet.router)
 
     return app
 

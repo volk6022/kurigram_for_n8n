@@ -49,11 +49,13 @@ class WatcherRotationManager:
         return self.current_shard
 
     async def _rotation_loop(self, db):
-        while True:
-            delay = random.randint(self.ROTATION_MIN, self.ROTATION_MAX)
-            await asyncio.sleep(delay)
-
-            await self.rotate(db)
+        try:
+            while True:
+                delay = random.randint(self.ROTATION_MIN, self.ROTATION_MAX)
+                await asyncio.sleep(delay)
+                await self.rotate(db)
+        except asyncio.CancelledError:
+            pass
 
     async def rotate(self, db):
         redis_conn = await get_redis()

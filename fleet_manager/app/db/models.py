@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncAttrs
@@ -58,7 +59,7 @@ class Account(Base):
         DateTime(timezone=True), server_default="now()"
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()", onupdate="now()"
+        DateTime(timezone=True), server_default="now()", onupdate=func.now()
     )
 
     api_credential: Mapped["ApiCredential"] = relationship(
@@ -125,7 +126,7 @@ class Task(Base):
         DateTime(timezone=True), server_default="now()"
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()", onupdate="now()"
+        DateTime(timezone=True), server_default="now()", onupdate=func.now()
     )
 
     account: Mapped["Account"] = relationship("Account", back_populates="tasks")
@@ -167,7 +168,7 @@ class GlobalPeer(Base):
         DateTime(timezone=True), server_default="now()"
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()", onupdate="now()"
+        DateTime(timezone=True), server_default="now()", onupdate=func.now()
     )
 
     access_hashes: Mapped[list["PeerAccessHash"]] = relationship(

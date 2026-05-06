@@ -73,22 +73,21 @@ class WarmupPipeline:
         schedule = WARMUP_SCHEDULES.get(use_case, {})
 
         tier_order = ["fresh", "basic", "intermediate", "ready"]
-        current_idx = (
-            tier_order.index(account.warmup_tier)
-            if account.warmup_tier in tier_order
-            else 0
-        )
+        current_tier = account.warmup_tier
 
-        for idx in range(current_idx, len(tier_order)):
-            check_tier = tier_order[idx]
-            if check_tier in schedule:
-                config = schedule[check_tier]
-                if account.warmup_day >= config.days_min:
-                    new_tier = check_tier
-                else:
-                    break
-        else:
-            new_tier = check_tier
+        if current_tier not in tier_order:
+            return None
+
+        current_idx = tier_order.index(current_tier)
+        current_config = schedule.get(current_tier)
+
+        if current_config is None or account.warmup_day < current_config.days_min:
+            return None
+
+        if current_idx + 1 >= len(tier_order):
+            return None
+
+        new_tier = tier_order[current_idx + 1]
 
         if new_tier != account.warmup_tier:
             from app.core.constants import AccountStatus
@@ -153,32 +152,19 @@ class WarmupPipeline:
             return None
 
         for candidate in available:
-            if self._would_form_ring(source_account_id, candidate, db):
+            if await self._would_form_ring(source_account_id, candidate, db):
                 continue
             return candidate
 
-        return available[0] if available else None
+        return None
 
-    def _would_form_ring(self, source: int, target: int, db) -> bool:
+    async def _would_form_ring(self, source: int, target: int, db) -> bool:
         from sqlalchemy import select
         from app.db.models import WarmupCrossPair
         from collections import deque
 
-        graph = {source: set()}
-
-        stmt = select(WarmupCrossPair).where(
-            WarmupCrossPair.source_account_id.in_([source, target])
-        )
-        result = db.execute(stmt)
-        pairs = result.scalars().all()
-
-        for pair in pairs:
-            if pair.source_account_id not in graph:
-                graph[pair.source_account_id] = set()
-            graph[pair.source_account_id].add(pair.target_account_id)
-
-        visited = set()
-        queue = deque([target])
+        visited: set[int] = set()
+        queue: deque[int] = deque([target])
 
         while queue:
             current = queue.popleft()
@@ -188,8 +174,12 @@ class WarmupPipeline:
                 continue
             visited.add(current)
 
-            if current in graph:
-                for neighbor in graph[current]:
+            stmt = select(WarmupCrossPair.target_account_id).where(
+                WarmupCrossPair.source_account_id == current
+            )
+            result = await db.execute(stmt)
+            for (neighbor,) in result.all():
+                if neighbor not in visited:
                     queue.append(neighbor)
 
         return False

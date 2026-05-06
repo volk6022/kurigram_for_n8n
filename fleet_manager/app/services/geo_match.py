@@ -66,7 +66,7 @@ class GeoMatchValidator:
             )
 
         if proxy_country and phone_country != proxy_country:
-            return GeoMatchResult(risk=RiskLevel.WARNING, proxy_country=proxy_country)
+            return GeoMatchResult(risk=RiskLevel.CRITICAL, proxy_country=proxy_country)
 
         return GeoMatchResult(risk=RiskLevel.OK, proxy_country=proxy_country)
 

@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv run *)",
+      "Bash(docker exec *)",
+      "Bash(python -c \"import json; d=json.load\\(open\\('data/device_combos.json'\\)\\); print\\(f'combos: {len\\(d\\)}'\\)\")",
+      "Bash(uv add *)",
+      "PowerShell(Get-Process -Id 5776, 12164)",
+      "PowerShell(Get-NetTCPConnection -LocalPort 5432 | ForEach-Object { $p = Get-Process -Id $_.OwningProcess -EA SilentlyContinue; \"$\\($_.LocalAddress\\):$\\($_.LocalPort\\) PID=$\\($_.OwningProcess\\) Name=$\\($p.Name\\)\" })",
+      "Bash(docker compose *)"
+    ]
+  }
+}

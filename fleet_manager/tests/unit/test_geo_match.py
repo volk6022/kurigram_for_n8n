@@ -8,9 +8,9 @@ def validator():
     return GeoMatchValidator()
 
 
-def test_geo_match_warning_country_mismatch(validator):
+def test_geo_match_critical_country_mismatch(validator):
     result = validator.validate(phone_country="RU", proxy_country="US")
-    assert result.risk == RiskLevel.WARNING
+    assert result.risk == RiskLevel.CRITICAL
 
 
 def test_geo_match_high_datacenter_asn(validator):
@@ -18,9 +18,9 @@ def test_geo_match_high_datacenter_asn(validator):
     assert result.risk == RiskLevel.HIGH
 
 
-def test_geo_match_warning_residential_foreign(validator):
+def test_geo_match_critical_residential_foreign(validator):
     result = validator.validate(phone_country="RU", proxy_country="UA")
-    assert result.risk == RiskLevel.WARNING
+    assert result.risk == RiskLevel.CRITICAL
 
 
 def test_geo_match_ok_matching_country(validator):
