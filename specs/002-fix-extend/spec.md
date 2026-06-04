@@ -11,7 +11,49 @@
 
 This spec supersedes nothing in 001; it extends and repairs it. Where this document and 001 disagree on a concrete value, **this document wins** and the discrepancy is listed in §Clarifications.
 
+## Purpose & Research Framing *(authoritative — read first)*
+
+This system is **a research harness, not a marketing/outreach product**. Its goal is to **study how an LLM behaves when placed in the conditions of an ordinary human on Telegram** — i.e. an LLM agent (primarily via the MCP interface) acts as the "person" driving a real account, and we observe its behaviour, its survivability, and the realism of its actions. Mass messaging / lead-gen is explicitly **not** the objective.
+
+Consequences that reshape priorities (these override the implicit 001 emphasis on scale):
+
+- **Behavioural realism and method-correctness matter more than throughput.** Success is "the agent can do what a human does and the data models faithfully represent it", not "N actions/sec at 10k accounts".
+- **All accounts are disposable.** Sessions are throwaway burners; a ban is an acceptable, even *informative*, outcome (it is a research signal, not a failure). No real/valuable accounts are ever onboarded.
+- **The async + task-queue + full-DB architecture is a deliberate design constraint, not premature scaling.** The owner intentionally skipped a trivial synchronous proof-of-work so the foundation is queue/DB-based from the start. Do **not** "simplify" away ARQ/Postgres/Redis — keep them.
+- **The LLM is the user.** MCP is therefore a first-class primary interface (the agent calls tools), with n8n/REST as alternative drivers. Parity across the three (FR-128) is essential.
+- **Operator OPSEC is a hard constraint** (see Assumptions): the operator never exposes personal devices, phone numbers, or their own Telegram account; every account runs behind its own proxy; the control plane itself must not leak operator identity.
+
+### Phased rollout (validation milestones — drives task ordering)
+
+| Milestone | Scope | Exit criterion |
+|---|---|---|
+| **M0 — Vertical slice (P0)** | **1 account, 1 real session** | Every action method works against real Telegram and returns correct data; the data models faithfully capture it (US0). |
+| **M1 — Traffic/cost reduction** | same 1 account | Watcher/handlers do **not** auto-download media (audio/video/photo); metadata-only; defaults tuned for cheap residential proxies (US7-cost). |
+| **M2 — Stability & safety cohort** | **10–50 throwaway accounts** (e.g. 10 parallel runs) | Measured ban-rate / survival-time telemetry per cohort; recovery + backups proven under light parallel load (US3/US4 + telemetry). |
+| **M3 — Scale (deferred)** | 100+ accounts | Only considered after M2; partitioning/rotation/api_id-pool become relevant here, not before. |
+
+> M0 is the new top priority. The repairs in US1/US2 are what make M0 possible; everything past M2 (10k-scale partitioning, 300-watcher rotation) is **deferred** and must not block M0–M2.
+
+
+
 ## User Scenarios & Testing *(mandatory)*
+
+### User Story 0 — Single-account vertical slice on a REAL session (Priority: P0) 🎯 MILESTONE M0
+
+Before any scale concern, prove the whole loop on exactly **one real throwaway account**: onboard it, drive every supported action through to real Telegram, observe inbound, and confirm the data models faithfully represent what came back. This is the experiment's foundation — if one account can't be driven correctly, nothing else matters.
+
+**Why this priority**: This is the actual proof-of-work the owner wants (kurigram + proxy + fingerprint + each method + the data model), deliberately built on the async/queue/DB foundation rather than a throwaway sync script. It must pass before M1/M2.
+
+**Independent Test**: With one real session + one geo-matching proxy, an operator (or an LLM via MCP) runs each action type; each produces the correct real Telegram side-effect and a webhook whose payload validates against the data model; inbound DMs surface within 5 s; killing and restarting the process loses nothing.
+
+**Acceptance Scenarios** *(executed manually per `e2e-plan.md`; automated equivalents use the faked-kurigram boundary)*:
+
+1. **Given** one onboarded real account, **When** each of `send_message`, `join_group`, `react`, `resolve_username`, `invite_to_group` is dispatched, **Then** each performs the real action and returns a result whose fields populate the corresponding model rows without loss or coercion error.
+2. **Given** the account is watched, **When** it receives a DM, **Then** an `incoming_message` webhook arrives < 5 s with the correct `account_id`, sender, text, and a persisted access-hash row.
+3. **Given** any action, **When** its result/peer data is stored, **Then** the persisted shape matches the data model (no field the agent needs is missing) — i.e. the **data model is validated against reality**, the explicit goal of M0.
+4. **Given** the process is killed mid-action and restarted, **When** recovery runs, **Then** the single account's queue unblocks and the task completes (at-least-once) — proving the foundation before adding accounts.
+
+---
 
 ### User Story 1 — Outbound dispatch actually executes end-to-end (Priority: P1) 🎯 MVP-blocker
 
@@ -159,6 +201,15 @@ The warmup schedule contradicts the authoritative data-model (wrong totals and a
 - **FR-127 (MCP auth)**: MCP tool invocations MUST be authenticated (static API key or dedicated MCP credential); unauthenticated calls MUST be rejected.
 - **FR-128 (Unified service layer)**: Gateway REST handlers and MCP tools MUST both call a shared application-service module so behaviour/validation cannot diverge.
 
+### Functional Requirements — Research framing, cost & telemetry (NEW)
+
+- **FR-140 (Vertical slice first)**: The system MUST be deliverable and demonstrable on a **single real account** (M0) with every action method exercised against real Telegram, independent of any scale feature (partitioning, watcher rotation, api_id pools). M3-scale features MUST NOT be prerequisites for M0–M2.
+- **FR-141 (No media auto-download)**: Watcher update handling and workers MUST NOT auto-download media (audio, video, photo, documents, voice/round). Only **metadata** (ids, mime, size, captions, flags) is extracted and forwarded. Downloading a specific media MUST require an explicit, opt-in action. *(traffic/cost — M1)*
+- **FR-142 (Cheap-proxy posture)**: Defaults MUST assume **residential** proxies (cost-optimised), with proxy-tier configurable per account/use-case; datacenter remains barred from account ops (Principle VI). The geo/health logic MUST tolerate the higher latency/variance of cheap residential proxies (timeouts/retries configurable).
+- **FR-143 (Behaviour & ban telemetry — the research instrument)**: The system MUST record, per account and per cohort: account survival time, ban/flood/sleep events with cause and timestamp, the warmup parameters in force, and a structured log of each action the agent took (type, target-kind, outcome). This data MUST be queryable/exportable so cohorts under different safety parameters can be compared. This is the experiment's primary output, not optional observability.
+- **FR-144 (LLM/agent as a first-class driver)**: The MCP interface (FR-126) MUST be sufficient for an autonomous agent to drive an account end-to-end (onboard is operator-only; but dispatch/observe/query/status MUST all be MCP-callable) so the "LLM-as-human" experiment can run without a human in the loop per action.
+- **FR-145 (Ban-safety as hot config, not code)**: Warmup schedules and rate limits MUST be externally configurable (file/env/DB) and reloadable without code change, so safety parameters can be tuned per cohort as Telegram anti-fraud evolves. Hardcoded constants are prohibited for these values. *(supersedes the spirit of 001 hardcoding; the corrected schedule of FR-110 is the default, not a constant baked into logic)*
+
 ### Functional Requirements — Test integrity (Principle VII)
 
 - **FR-130**: Test fixtures MUST NOT swallow infrastructure errors. When Postgres/Redis is unavailable a test MUST be explicitly `skip`ped (with reason) or error — it MUST NEVER pass silently. *(fixes T1)*
@@ -187,6 +238,17 @@ The warmup schedule contradicts the authoritative data-model (wrong totals and a
 - **SC-106**: `reactions` warmup reaches `ready` at exactly day 7 with no `send_message` action before the `ready` tier; no per-pair cross-message within 48 h and no ring (BFS) in a 5-account cohort.
 - **SC-107**: Per-module coverage ≥80 % on services/workers/watchers/api with the gate enforced; **0** integration tests pass when Postgres is unreachable (they skip or fail).
 - **SC-108**: `/metrics` exposes non-zero `fleet_tasks_dispatched_total` and `fleet_accounts_total{status}` after a dispatch; logs are valid JSON lines.
+- **SC-110 (M0)**: On one real throwaway account, all five action methods succeed against real Telegram and every returned field maps cleanly into the data model (zero schema-mismatch errors) — the data model is validated against reality.
+- **SC-111 (M1)**: With media auto-download disabled, processing an inbound message carrying a 10 MB video transfers only metadata (no media bytes downloaded), verified by proxy/byte accounting.
+- **SC-112 (M2)**: For a 10–50 account cohort, the telemetry store yields per-account survival time and per-cohort ban-rate that can be compared across two different warmup/limit configurations.
+- **SC-113**: Changing a warmup/limit parameter takes effect without a code change or image rebuild (hot config).
+
+### Out of scope (explicitly, for this research harness)
+
+- Encryption-at-rest beyond OS/Docker hygiene (accounts are disposable; see OPSEC assumption).
+- True high-availability / exactly-once delivery / multi-node (single-node, at-least-once, durability-not-availability — stated honestly).
+- M3-scale features (10k partitioning already specced for later, 300-watcher rotation, api_id pool churn) until M2 passes.
+- Any legal/ToS compliance posture: the owner accepts Telegram-ToS risk knowingly; this spec does not attempt to justify or mitigate it beyond OPSEC.
 
 ## Assumptions
 
@@ -196,6 +258,11 @@ The warmup schedule contradicts the authoritative data-model (wrong totals and a
 - "At-least-once" is the delivery guarantee after a crash; true exactly-once / Telegram-side dedup is out of scope (documented).
 - Real Telegram credentials are NOT used in automated tests; kurigram clients are faked at the `StatelessManager` boundary. Real-session validation is covered by `e2e-plan.md` (manual).
 - KB-derived rate-limit numbers are defaults; they are configurable and may be tuned with operational data.
+- **Research harness, not production outreach.** The deliverable studies LLM-as-human behaviour on Telegram; mass messaging is not a goal. Throughput/scale SLAs from 001 are de-emphasised in favour of behavioural realism, method-correctness, and survivability telemetry.
+- **All accounts are disposable throwaways.** A ban is acceptable and informative (research signal). No valuable/real accounts are onboarded. This is the compensating control that makes plaintext session storage acceptable (a leaked dump costs nothing of value).
+- **Operator OPSEC (hard constraint).** The operator never logs into the managed accounts from personal devices, never uses personal phone numbers, and never exposes their own Telegram account. Each managed account runs behind its own proxy. The control plane (host, logs, backups) MUST NOT record operator-identifying data; backups inherit the same disposability/secrecy posture.
+- **The async + ARQ + Postgres + Redis foundation is intentional** and must be preserved — the owner explicitly wanted to skip a trivial synchronous proof-of-work and validate the queue/DB-based design from the start.
+- **The primary driver is an LLM agent over MCP**; n8n and REST are secondary drivers. Per-action human involvement is not assumed.
 
 ## Clarifications
 
@@ -206,4 +273,8 @@ The warmup schedule contradicts the authoritative data-model (wrong totals and a
 - Q: What backup mechanism? → A: scheduled `pg_dump` custom-format to a host volume + retention prune + documented restore (FR-122–124).
 - Q: How is MCP kept consistent with REST? → A: a single shared service layer; MCP and REST are both adapters (FR-128).
 - Q: Should the existing green test suite be "fixed in place" or supplemented? → A: supplement with honest tests under `tests/fix_extend/` now (red), and mandate the conftest fix (FR-130/131/134) during implementation; the 82 % figure is not trustworthy until then.
+- Q: What is the actual purpose / what should the spec optimise for? → A: A **research harness for LLM-as-human on Telegram**, not outreach. Optimise for behavioural realism, method-correctness, survivability telemetry, and a validated data model — not throughput/scale (Purpose & Research Framing added; SC reframed).
+- Q: Should we trim the async/queue/DB architecture toward a simpler PoW? → A: **No.** The heavy foundation is intentional; deliver M0 (single-account vertical slice) *on* that foundation (FR-140, US0).
+- Q: Cost control? → A: No media auto-download (metadata only) + residential-proxy defaults (FR-141/142, M1).
+- Q: How are safety parameters managed given anti-fraud evolves? → A: Hot, reloadable config — never hardcoded constants (FR-145).
 - Q: `send_message` payload — username or peer_id? → A: **CONFIRMED by owner (2026-06-04): `recipient_username`.** No n8n workflows exist yet, so the gateway accepts `recipient_username` and resolves it to a peer_id (via `PeerResolver`, round-robin within rate limits) before enqueue. A pre-resolved `peer_id` MAY be accepted as an optional fast-path field (FR-113).

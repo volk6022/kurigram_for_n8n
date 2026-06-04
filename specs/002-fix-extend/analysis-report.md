@@ -32,8 +32,14 @@
 | FR-127 MCP auth | T252 | test_mcp_requires_auth | ✅ |
 | FR-128 shared service layer | T251 | test_mcp_dispatch_action_parity_with_rest | ✅ |
 | FR-130–135 test integrity | T201–T204 | conftest behaviour + coverage gate | ✅ |
+| FR-140 vertical slice (M0) | T280, T281 | test_m0_vertical_slice_all_actions | ✅ |
+| FR-141 no media auto-download | T282 | test_no_media_autodownload (pending) | ✅ |
+| FR-142 residential-proxy posture | T283 | test_proxy_defaults | ✅ |
+| FR-143 behaviour/ban telemetry | T284 | test_telemetry_records_cohort_survival (pending) | ✅ |
+| FR-144 MCP agent-drivable | T285 | test_mcp_agent_can_observe (pending) | ✅ |
+| FR-145 hot-config safety params | T286 | test_safety_params_hot_reloadable (pending) | ✅ |
 
-**Result**: every FR maps to ≥1 task and ≥1 red test. No orphan requirements; no orphan tasks.
+**Result**: every FR maps to ≥1 task and ≥1 red/pending test. No orphan requirements; no orphan tasks.
 
 ## B. Consistency findings
 

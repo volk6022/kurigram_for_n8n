@@ -104,6 +104,23 @@
 
 ---
 
+## Phase 8b: Research framing — vertical slice, cost, telemetry, hot-config (M0–M2)
+
+> These realise the Purpose & Research Framing. M0 is the headline milestone; it depends on
+> Phase 1 (honest tests) + US1 (dispatch) + US2 (onboarding/migrations), NOT on any M3-scale feature.
+
+- [ ] T280 [US0/M0] Vertical-slice acceptance harness: drive all 5 actions + inbound on ONE faked-kurigram account; assert every returned field maps into the data model with no schema-mismatch (FR-140, SC-110). Manual real-session equivalent in `e2e-plan.md`.
+- [ ] T281 [US0/M0] Data-model fit review: run M0 against a real session (manual), capture any field the agent needs that the model lacks; amend models/migration if gaps found (SC-110).
+- [ ] T282 [US7-cost/M1] Disable media auto-download in `update_handler`/workers; extract metadata only; add explicit opt-in `download_media` action; verify byte-accounting (FR-141, SC-111).
+- [ ] T283 [US7-cost/M1] Residential-proxy defaults + configurable timeouts/retries tolerant of cheap-proxy latency (FR-142).
+- [ ] T284 [telemetry/M2] Implement behaviour & ban telemetry: per-account survival, ban/flood/sleep events w/ cause, active warmup params, per-action log; queryable/exportable for cohort comparison (FR-143, SC-112).
+- [ ] T285 [telemetry] Ensure MCP exposes dispatch/observe/query/status so an autonomous agent drives an account with no per-action human (FR-144).
+- [ ] T286 [hot-config] Externalise warmup schedules + rate limits to reloadable config (file/env/DB); no hardcoded safety constants; reload without rebuild (FR-145, SC-113).
+
+**Checkpoint**: M0 demonstrable on one real account; M1 traffic-minimised; M2 cohort telemetry comparable.
+
+---
+
 ## Phase 8: Polish
 
 - [ ] T270 Update `gateway-api.md`/`webhook-events.md` for contract reconciliation (FR-113) and any new system events (`backup_failed`).

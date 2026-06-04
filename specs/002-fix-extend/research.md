@@ -92,3 +92,27 @@ Source notes in `own_knowledge_base/wiki/tg-leadgen/` (high confidence, Apr–Ma
 **Decision**: New honest fixtures: skip-with-reason when infra absent (never silent pass); run Alembic migrations once per session against `fleet_test`; deterministic env via monkeypatch; fake kurigram at the `StatelessManager` boundary so worker task functions are exercised by real integration tests (DB real, Telegram faked, webhooks via `respx`). Enforce per-module coverage with `--cov-fail-under=80` plus a per-package check.
 
 **Rationale**: directly closes T1–T5 and FR-130–135; the only sanctioned mock target stays outbound HTTP (webhooks) and the Telegram network boundary (since real MTProto cannot run in CI) — the persistence layer is never mocked.
+
+---
+
+## R7 — Traffic/cost reduction (M1)
+
+**Decision**: Disable kurigram media auto-download globally; the watcher's update handler and workers extract **metadata only** (file_id, mime, size, duration, caption, flags). A specific media is fetched only via an explicit opt-in `download_media` action.
+
+**Rationale**: For a research harness watching many accounts, auto-downloading audio/video/photo dominates proxy traffic and cost (residential proxies bill per GB; KB `proxy-selection.md` shows $2–5/GB). Behaviour study needs the *fact and metadata* of a media message, rarely the bytes. kurigram only downloads when you call `download_media()`, so the requirement is mostly "never call it implicitly + don't request large updates" — cheap to honour.
+
+**Proxy posture**: default to residential (cheapest viable for account ops); make connect/read timeouts and retry counts configurable because cheap residential IPs have higher latency/variance than mobile. Datacenter stays barred for account ops (Principle VI).
+
+## R8 — LLM-as-human framing & telemetry (M2, the actual experiment)
+
+**Decision**: Treat ban/behaviour data as the *primary product*. Add a lightweight telemetry store (a `telemetry_events` table + per-account survival fields, or a time-series export) capturing: account lifecycle transitions with cause+timestamp, the warmup/limit parameters in force at the time, and a per-action log (type, target-kind, outcome). Make warmup/limits **hot-reloadable config** so two cohorts can run under different parameters and be compared.
+
+**Rationale**: The owner's goal is observing LLM behaviour under "ordinary human" constraints, with bans as informative signals. That is an experiment, and an experiment needs measured outcomes per varied parameter — exactly the ban-feedback loop flagged in review. Hardcoding warmup constants (the 001 instinct, FR-110) makes the experiment impossible to run; hence FR-145.
+
+**MCP-first**: since the LLM agent *is* the user, MCP must let an agent dispatch, observe inbound, query status/results, and read its own account state without a human per action (FR-144). Onboarding stays operator-only (real session import).
+
+## R9 — Single-account vertical slice (M0) ahead of scale
+
+**Decision**: Deliver and validate on **one real throwaway account** first; defer all M3-scale machinery (partition routing under load, 300-watcher rotation, api_id-pool churn). The async/ARQ/Postgres/Redis foundation is kept (owner-intentional), but exercised at N=1 before N=10–50 (M2) and N=100+ (M3).
+
+**Rationale**: ~95% of the ban/method/data-model risk resolves at N=1..10. Validating the data model against real Telegram responses (SC-110) is only possible with a real session and is the cheapest place to discover model gaps. Building 10k-scale structures before one message is sent is the precise failure 001 demonstrated.

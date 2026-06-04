@@ -91,3 +91,56 @@ LIMIT_RESOLVE_PER_MIN=3
 ## Referential integrity (unchanged)
 
 All 001 FKs remain. The only structural changes are D1 (partition + composite PK) and D2 (unique). Both are expressed in the new Alembic initial migration (FR-108).
+
+---
+
+## D9. Research-framing additions (M0–M2)
+
+### D9.1 Media-download suppression (FR-141) — config, no schema change
+```
+MEDIA_AUTODOWNLOAD=false          # never implicitly download_media()
+MEDIA_METADATA_ONLY=true          # extract file_id/mime/size/duration/caption/flags only
+```
+Inbound payloads carry media **metadata** only; an explicit `download_media` action (new TaskType, internal/opt-in) fetches bytes on demand.
+
+### D9.2 Proxy posture (FR-142) — config
+```
+DEFAULT_PROXY_TYPE=residential
+PROXY_CONNECT_TIMEOUT_S=15        # tolerant of cheap-residential latency
+PROXY_READ_TIMEOUT_S=30
+PROXY_HEALTH_RETRIES=2
+```
+
+### D9.3 TelemetryEvent (FR-143) — NEW table (the research instrument)
+```sql
+CREATE TABLE telemetry_events (
+    id            BIGSERIAL PRIMARY KEY,
+    account_id    BIGINT REFERENCES accounts(id),
+    cohort        VARCHAR(64),               -- experiment cohort label
+    event_type    VARCHAR(40) NOT NULL,      -- onboarded|warmup_tier|flood|sleeping|banned|action|survival_tick
+    cause         VARCHAR(200),              -- error class / reason
+    action_type   VARCHAR(30),               -- when event_type='action'
+    target_kind   VARCHAR(30),               -- user|group|channel (no PII payload)
+    outcome       VARCHAR(30),               -- ok|flood|peer_invalid|banned|deferred
+    warmup_params JSONB,                     -- safety params in force at the time
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_telemetry_account ON telemetry_events(account_id, created_at);
+CREATE INDEX idx_telemetry_cohort  ON telemetry_events(cohort, event_type);
+```
+- `accounts` gains denormalised `cohort VARCHAR(64)` and `first_seen_at`/`banned_at` (for survival-time = banned_at − first_seen_at).
+- Exportable (CSV/JSON) for cross-cohort comparison (SC-112). Stores **no message content / no PII** — only behavioural shape, consistent with OPSEC.
+
+### D9.4 Hot-config for safety params (FR-145)
+Warmup schedules + rate limits load from `config/safety.yaml` (or env/DB) and are reloadable (SIGHUP / endpoint) without rebuild. The corrected data-model §9 values are the **default file contents**, not code constants.
+
+### D9.5 Config additions (summary)
+```
+MEDIA_AUTODOWNLOAD=false
+MEDIA_METADATA_ONLY=true
+DEFAULT_PROXY_TYPE=residential
+PROXY_CONNECT_TIMEOUT_S=15
+PROXY_READ_TIMEOUT_S=30
+SAFETY_CONFIG_PATH=config/safety.yaml   # warmup + limits, hot-reloadable
+EXPERIMENT_COHORT=default
+```

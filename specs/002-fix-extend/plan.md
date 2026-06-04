@@ -64,7 +64,18 @@ fleet_manager/
     └── fix_extend/                 # NEW — red TDD tests for every FR-1xx (added in this review)
 ```
 
+Additional v2.1 research-framing files:
+```text
+fleet_manager/
+├── config/safety.yaml              # NEW — hot-reloadable warmup schedules + rate limits (FR-145)
+├── app/db/models.py                # ADD TelemetryEvent + accounts.cohort/first_seen_at/banned_at (FR-143)
+├── app/watchers/update_handler.py  # FIX — metadata-only, no implicit download_media (FR-141)
+└── app/services/telemetry.py       # NEW — record lifecycle/action/ban events for cohort analysis (FR-143)
+```
+
 **Structure Decision**: keep 001's single-codebase / multi-container model; add `fleet_service` as the parity seam and two new compose services (`mcp`, `backup`). No restructuring of existing packages.
+
+**Research-framing impact on ordering**: this is a research harness (LLM-as-human), not outreach. **Milestone M0 (single real account, US0/FR-140) is the headline** and depends only on Phase 1 (honest tests) + US1 (dispatch) + US2 (onboarding/migrations). M1 (no-media/cost) and M2 (10–50-account telemetry) follow; all M3-scale work (10k partition routing under load, 300-watcher rotation, api_id-pool churn) is **deferred and must not block M0–M2**. The async/ARQ/Postgres/Redis foundation is preserved by owner intent.
 
 ## Phasing
 

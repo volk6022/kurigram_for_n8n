@@ -30,6 +30,18 @@
 - [x] CHK021 send_message contract drift (H6 → FR-113)
 - [x] CHK022 GlobalPeer not unique / ARQ pool per-request (M1/H5 → FR-114)
 
+## Research framing (purpose-driven — added 2026-06-04)
+
+- [x] CHK060 Purpose captured: research harness for LLM-as-human on Telegram, not outreach
+- [x] CHK061 Vertical-slice M0 (1 real account) is the top priority (US0 / FR-140)
+- [x] CHK062 Phased rollout 1 → 10–50 → 100+ documented; M3-scale deferred
+- [x] CHK063 Throwaway-account posture + operator OPSEC as accepted compensating controls
+- [x] CHK064 Cost/traffic reduction: no media auto-download + residential defaults (FR-141/142)
+- [x] CHK065 Ban/behaviour telemetry as the experiment's primary output (FR-143)
+- [x] CHK066 MCP usable by an autonomous agent (LLM is the user) (FR-144)
+- [x] CHK067 Safety params are hot config, not hardcoded constants (FR-145)
+- [x] CHK068 Async/ARQ/Postgres/Redis foundation preserved (intentional, not over-engineering)
+
 ## Test integrity (Principle VII)
 
 - [x] CHK030 Fixtures never silently pass without infra (T1 → FR-130)
