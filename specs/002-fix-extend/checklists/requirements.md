@@ -50,7 +50,7 @@
 
 ## Open items for owner
 
-- [ ] CHK050 Confirm `send_message` uses `recipient_username` (vs existing n8n flows on `peer_id`) — FR-113
+- [x] CHK050 Confirm `send_message` uses `recipient_username` — **CONFIRMED 2026-06-04 (no n8n flows exist yet)** — FR-113
 - [ ] CHK051 Confirm backup destination is host volume only, or also off-host copy (v3 candidate)
 - [ ] CHK052 Confirm MCP auth: shared `API_KEY` vs dedicated `MCP_API_KEY`
 
