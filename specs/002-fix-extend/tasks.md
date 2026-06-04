@@ -11,9 +11,9 @@
 
 ## Phase 1: Test integrity foundation (BLOCKS everything) — Story 7 (P1)
 
-- [ ] T201 Rewrite `tests/conftest.py`: remove `except Exception: yield None`; on infra-absent `pytest.skip(reason)`; run `alembic upgrade head` against `fleet_test` once per session; set env (`N8N_SYSTEM_WEBHOOK_URL`, `REDIS_URL`, `API_KEY`) via monkeypatch; override `verify_api_key` only where a test asserts authorized behaviour. (FR-130/131/134)
+- [x] T201 Rewrite `tests/conftest.py`: remove `except Exception: yield None`; on infra-absent `pytest.skip(reason)`; run `alembic upgrade head` against `fleet_test` once per session; set env (`N8N_SYSTEM_WEBHOOK_URL`, `REDIS_URL`, `API_KEY`) via monkeypatch; override `verify_api_key` only where a test asserts authorized behaviour. (FR-130/131/134)
 - [ ] T202 [P] Add `tests/conftest_fakes.py`: a fake kurigram `Client`/`StatelessManager` boundary (send_message/join_chat/send_reaction/get_users/resolve_peer) so worker task functions run without MTProto. (FR-135)
-- [ ] T203 Add `test_s1_sc3_username_resolution_round_robin` and rename flood test → `test_s1_sc4_flood_wait_handling`; restore 1:1 scenario↔test mapping. (FR-132)
+- [x] T203 Add `test_s1_sc3_username_resolution_round_robin` and rename flood test → `test_s1_sc4_flood_wait_handling`; restore 1:1 scenario↔test mapping. (FR-132)
 - [ ] T204 Configure per-module coverage gate (`--cov-fail-under=80` + per-package assertion in CI). (FR-135)
 
 **Checkpoint**: running the suite with no DB yields skips (0 silent passes); with DB it exercises migrated schema.
@@ -49,8 +49,8 @@
 - [ ] T223 [P] [US2] reactivate/unban/proxy-swap acceptance with DB assertions. (FR-106/107)
 
 ### Implementation
-- [ ] T224 [US2] Author `migrations/versions/0001_initial.py`: all 8 entities, raw-SQL partitioned `peer_access_hashes` (composite PK + 10 partitions), partial unique index on `proxies.account_id`, GlobalPeer.peer_id UNIQUE. (FR-108/109/114)
-- [ ] T225 [US2] Update ORM `PeerAccessHash` to composite PK `(account_id, peer_id)` mapping the partitioned parent; add GlobalPeer unique. (FR-109/114)
+- [x] T224 [US2] Author `migrations/versions/0001_initial.py`: all 8 entities, raw-SQL partitioned `peer_access_hashes` (composite PK + 10 partitions), partial unique index on `proxies.account_id`, GlobalPeer.peer_id UNIQUE. (FR-108/109/114)
+- [x] T225 [US2] Update ORM `PeerAccessHash` to composite PK `(account_id, peer_id)` mapping the partitioned parent; add GlobalPeer unique. (FR-109/114)
 - [ ] T226 [US2] Implement `accounts.py` (onboarding, get, proxy reassign, reactivate, unban) per gateway-api.md, persisted. (FR-106)
 - [ ] T227 [US2] Implement `proxies.py` (reserve add w/ GeoIP+health) and validate `api_credentials.py` (uniqueness, ≤100). (FR-106)
 - [ ] T228 [US2] Register all routers in `main.py`; start ProxyManager 5-min health loop + failover in lifespan. (FR-107)

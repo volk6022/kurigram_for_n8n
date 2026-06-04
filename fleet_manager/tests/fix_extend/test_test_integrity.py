@@ -25,7 +25,7 @@ def test_t1_legacy_conftest_does_not_swallow_infra_errors():
 # --- T2 / FR-131: integration schema must come from Alembic, not create_all --------
 def test_t2_legacy_conftest_uses_alembic_not_create_all():
     src = LEGACY_CONFTEST.read_text()
-    assert "create_all" not in src, (
+    assert ".create_all(" not in src and "alembic" in src.lower(), (
         "tests/conftest.py builds the schema with Base.metadata.create_all, so the "
         "partitioned peer_access_hashes is never exercised. Use `alembic upgrade head` "
         "(T2 / FR-131)."

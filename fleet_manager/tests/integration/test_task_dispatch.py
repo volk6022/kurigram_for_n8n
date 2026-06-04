@@ -111,7 +111,51 @@ async def test_s1_sc2_geo_mismatch_reject(async_client, account_factory, session
 
 
 @pytest.mark.asyncio
-async def test_s1_sc3_flood_wait_handling(account_factory, session_maker):
+async def test_s1_sc3_username_resolution_round_robin(
+    async_client, account_factory, session_maker
+):
+    """
+    Given a target username that has not been previously resolved,
+    When n8n submits a resolve_username action,
+    Then the system accepts it (202) and queues a resolve_username task for the
+    account (the round-robin-within-daily-limits selection itself is unit-covered
+    in test_peer_resolver.py). FR-009 / Story 1 scenario 3.
+    """
+    ids = await account_factory(
+        phone_country="RU", proxy_country="RU", status="active", warmup_tier="ready"
+    )
+    account_id = ids["account_id"]
+
+    with respx_lib.mock(assert_all_mocked=False):
+        response = await async_client.post(
+            "/v1/action",
+            json={
+                "account_id": account_id,
+                "action": "resolve_username",
+                "payload": {"username": "some_unresolved_user"},
+                "webhook_url": "https://n8n.example.com/webhook/result",
+            },
+            headers={"X-API-Key": API_KEY},
+        )
+
+    assert response.status_code == 202, response.text
+    data = response.json()
+    assert data["status"] == "queued"
+
+    async with session_maker() as session:
+        result = await session.execute(
+            select(Task).where(Task.external_id == data["task_id"])
+        )
+        task = result.scalar_one_or_none()
+
+    assert task is not None
+    assert task.task_type == "resolve_username"
+    assert task.status == TaskStatus.QUEUED
+    assert task.account_id == account_id
+
+
+@pytest.mark.asyncio
+async def test_s1_sc4_flood_wait_handling(account_factory, session_maker):
     """
     Given an account whose flood_until is in the future (FloodWait already received),
     When BaseTask.prepare() is called for that account,

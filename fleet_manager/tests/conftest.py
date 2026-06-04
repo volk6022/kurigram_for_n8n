@@ -1,57 +1,114 @@
-import asyncio
-import random
-from collections.abc import AsyncGenerator
-from datetime import datetime, timezone
+"""Honest test fixtures (FR-130/131/134).
 
-import pytest
-import pytest_asyncio
-import respx
-from httpx import AsyncClient, ASGITransport
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+Differences from the original conftest, which silently passed integration tests with
+no database:
 
-from app.db.models import Base, Account, ApiCredential, Proxy
+* Deterministic env is set BEFORE any app import (FR-134) — no dependency on a
+  developer `.env`.
+* Infrastructure fixtures never hand back a null session and never swallow errors: if
+  Postgres or Redis is unavailable the dependent tests are explicitly skipped via
+  pytest.skip (FR-130).
+* The schema comes from real Alembic migrations (the partitioned peer_access_hashes),
+  applied with `alembic upgrade head` — not a blanket metadata build (FR-131).
+"""
+import os
+import pathlib
+import sys
 
-
-TEST_DATABASE_URL = (
-    "postgresql+asyncpg://fleet_user:fleet_password@localhost:5434/fleet_test"
+# --- deterministic env, set before importing anything from `app` (FR-134) ----------
+os.environ.setdefault("API_KEY", "change_me_in_production")
+os.environ.setdefault(
+    "N8N_SYSTEM_WEBHOOK_URL", "https://your-n8n-instance.com/webhook/fleet"
 )
-TEST_REDIS_URL = "redis://localhost:6379"
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgresql+asyncpg://fleet_user:fleet_password@localhost:5434/fleet_test",
+)
+os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
+
+import asyncio  # noqa: E402
+import subprocess  # noqa: E402
+from collections.abc import AsyncGenerator  # noqa: E402
+from datetime import datetime  # noqa: E402
+import random  # noqa: E402
+
+import pytest  # noqa: E402
+import pytest_asyncio  # noqa: E402
+import respx  # noqa: E402
+from httpx import AsyncClient, ASGITransport  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool  # noqa: E402
+
+from app.db.models import Account, ApiCredential, Proxy  # noqa: E402
+
+
+FLEET_ROOT = pathlib.Path(__file__).resolve().parent.parent  # .../fleet_manager
+TEST_DATABASE_URL = os.environ["DATABASE_URL"]
+TEST_REDIS_URL = os.environ["REDIS_URL"]
 
 
 @pytest.fixture(scope="session")
 def event_loop():
-    loop = asyncio.get_event_loop_policy().new_event_loop()
+    loop = asyncio.new_event_loop()
     yield loop
     loop.close()
 
 
+def _run_alembic_upgrade() -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=str(FLEET_ROOT),
+        env={**os.environ},
+        capture_output=True,
+        text=True,
+    )
+
+
 @pytest_asyncio.fixture(scope="session")
 async def db_engine():
+    """Migrated test database. Skips honestly (never None) when Postgres is absent."""
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+
     try:
-        engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool, echo=False)
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        yield engine
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001 — honest skip, never a silent pass
         await engine.dispose()
-    except Exception:
-        yield None
+        pytest.skip(f"PostgreSQL unavailable at {TEST_DATABASE_URL}: {exc}")
+
+    # clean slate, then real migrations (partitioned peer_access_hashes)
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
+
+    result = _run_alembic_upgrade()
+    if result.returncode != 0:
+        await engine.dispose()
+        pytest.fail(
+            "alembic upgrade head failed (FR-131):\n"
+            f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+        )
+
+    yield engine
+
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
+    await engine.dispose()
 
 
 @pytest_asyncio.fixture(scope="session")
 async def session_maker(db_engine):
-    if db_engine is None:
-        return None
     return async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
 
 
 @pytest_asyncio.fixture
 async def db_session(session_maker) -> AsyncGenerator[AsyncSession, None]:
-    if session_maker is None:
-        yield None
-        return
     async with session_maker() as session:
         async with session.begin():
             yield session
@@ -62,14 +119,15 @@ async def db_session(session_maker) -> AsyncGenerator[AsyncSession, None]:
 async def redis_client():
     import redis.asyncio as redis
 
+    client = redis.from_url(TEST_REDIS_URL, decode_responses=True)
     try:
-        client = redis.from_url(TEST_REDIS_URL, decode_responses=True)
         await client.ping()
-        yield client
-        await client.flushdb()
-        await client.close()
-    except Exception:
-        yield None
+    except Exception as exc:  # noqa: BLE001 — honest skip
+        await client.aclose()
+        pytest.skip(f"Redis unavailable at {TEST_REDIS_URL}: {exc}")
+    yield client
+    await client.flushdb()
+    await client.aclose()
 
 
 @pytest_asyncio.fixture
@@ -78,19 +136,14 @@ async def async_client(session_maker):
     from app.api.deps import get_db_dep
 
     async def override_get_db():
-        if session_maker is None:
-            yield None
-            return
         async with session_maker() as session:
             yield session
 
     app.dependency_overrides[get_db_dep] = override_get_db
-
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         yield client
-
     app.dependency_overrides.clear()
 
 
@@ -102,7 +155,7 @@ def respx_mock():
 
 @pytest.fixture
 def account_factory(session_maker):
-    """Returns an async factory coroutine for creating test accounts.
+    """Async factory creating a persisted Account (+ ApiCredential + Proxy).
 
     Usage: ids = await account_factory(phone_country="RU", proxy_country="US")
     Returns: {"account_id": int, "proxy_id": int, "cred_id": int}

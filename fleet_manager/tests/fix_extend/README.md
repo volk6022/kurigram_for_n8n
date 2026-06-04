@@ -13,7 +13,14 @@ in the review deliverable).
 | `test_new_features_pending.py` | Marks new v2.1 features (MCP, recovery, backups, fleet_service). | SKIP (pending) |
 | `conftest.py` | **Honest** fixtures: skip-with-reason when infra absent, never silent pass (contrast with legacy `tests/conftest.py`). | — |
 
-Run: `pytest tests/fix_extend -v` (current: 19 failed, 7 skipped, 0 passed — by design).
+Run: `pytest tests/fix_extend -v`.
+
+**Phase 1 landed (2026-06-04)** — these red tests are now GREEN:
+`test_c7` (Alembic initial migration exists), `test_c8` (peer_access_hashes composite
+PK, partition-ready), `test_t1`/`test_t2` (conftest no longer swallows infra / uses
+Alembic), `test_t3` (the missing `test_s1_sc3_username_resolution_round_robin` was
+added; flood test renamed `sc4`). Remaining failures (C1/C2/C3/C4/C6/C9, telemetry)
+and skips (MCP, recovery, backups, hot-config) are the next phases.
 
 Coverage target for the *implementation* phase: **≥80 % per module** on
 `services/ workers/ watchers/ api/`, gate enforced (`--cov-fail-under=80` plus a

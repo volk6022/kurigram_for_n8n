@@ -34,8 +34,13 @@ class PeerResolver:
         return count <= self.daily_resolve_limit
 
     async def upsert_peer(
-        self, db, peer_id: int, username: str, access_hash: str, account_id: int
+        self, db, peer_id: int, username: str, access_hash: int, account_id: int
     ) -> None:
+        """Upsert the global username->peer_id mapping and the per-account access hash.
+
+        The access hash is keyed by (account_id, peer_id) — never shared across
+        accounts (Principle IV / FR-109/FR-010).
+        """
         from app.db.models import GlobalPeer, PeerAccessHash
 
         stmt = select(GlobalPeer).where(GlobalPeer.peer_id == peer_id)
@@ -48,16 +53,16 @@ class PeerResolver:
             await db.flush()
 
         stmt = select(PeerAccessHash).where(
-            PeerAccessHash.global_peer_id == global_peer.id,
             PeerAccessHash.account_id == account_id,
+            PeerAccessHash.peer_id == peer_id,
         )
         result = await db.execute(stmt)
         existing = result.scalar_one_or_none()
 
         if not existing:
             access_hash_row = PeerAccessHash(
-                global_peer_id=global_peer.id,
                 account_id=account_id,
+                peer_id=peer_id,
                 access_hash=access_hash,
             )
             db.add(access_hash_row)
