@@ -1,71 +1,17 @@
-from app.core.constants import TaskStatus
-from app.services.stateless_manager import StatelessManager
-from app.services.webhook_sender import WebhookSender
+from app.workers.base_task import run_task
 
 
 async def warmup_action(ctx, task_id: int) -> dict:
-    db = ctx["db"]
+    """Internal-only warmup step. For now performs a lightweight, non-outbound client
+    touch (get_me) and records the action; tier advancement is handled in US6."""
 
-    from sqlalchemy import select
-    from app.db.models import Task as TaskModel
+    def builder(payload):
+        action_name = (payload or {}).get("action", "profile_view")
 
-    stmt = select(TaskModel).where(TaskModel.id == task_id)
-    result = await db.execute(stmt)
-    task = result.scalar_one_or_none()
+        async def action(client):
+            await client.get_me()
+            return {"action": action_name}
 
-    if not task:
-        return {"error": "task_not_found"}
+        return action
 
-    task.status = TaskStatus.EXECUTING
-    await db.commit()
-
-    manager = StatelessManager()
-
-    try:
-        action = task.payload.get("action", "profile_view")
-
-        async def do_action(client):
-            if action == "profile_view":
-                return {"action": "profile_view"}
-            elif action == "channel_subscribe":
-                return {"action": "channel_subscribe"}
-            elif action == "react":
-                return {"action": "react"}
-            return {"action": action}
-
-        result = await manager.execute(task.account_id, do_action, db)
-
-        task.status = TaskStatus.COMPLETE
-        task.result = result
-        await db.commit()
-
-        if task.webhook_url:
-            await WebhookSender().send(
-                delivery_id=task.id,
-                url=task.webhook_url,
-                payload={
-                    "event": "task_complete",
-                    "task_id": task.external_id,
-                    "result": result,
-                },
-            )
-
-        return result
-
-    except Exception as e:
-        task.status = TaskStatus.FAILED
-        task.error_code = str(type(e).__name__)
-        await db.commit()
-
-        if task.webhook_url:
-            await WebhookSender().send(
-                delivery_id=task.id,
-                url=task.webhook_url,
-                payload={
-                    "event": "task_failed",
-                    "task_id": task.external_id,
-                    "error_code": task.error_code,
-                },
-            )
-
-        return {"error": str(e)}
+    return await run_task(ctx, task_id, builder)

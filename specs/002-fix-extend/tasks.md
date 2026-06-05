@@ -12,7 +12,7 @@
 ## Phase 1: Test integrity foundation (BLOCKS everything) — Story 7 (P1)
 
 - [x] T201 Rewrite `tests/conftest.py`: remove `except Exception: yield None`; on infra-absent `pytest.skip(reason)`; run `alembic upgrade head` against `fleet_test` once per session; set env (`N8N_SYSTEM_WEBHOOK_URL`, `REDIS_URL`, `API_KEY`) via monkeypatch; override `verify_api_key` only where a test asserts authorized behaviour. (FR-130/131/134)
-- [ ] T202 [P] Add `tests/conftest_fakes.py`: a fake kurigram `Client`/`StatelessManager` boundary (send_message/join_chat/send_reaction/get_users/resolve_peer) so worker task functions run without MTProto. (FR-135)
+- [x] T202 [P] Add `tests/conftest_fakes.py`: a fake kurigram `Client`/`StatelessManager` boundary (send_message/join_chat/send_reaction/get_users/resolve_peer) so worker task functions run without MTProto. (FR-135)
 - [x] T203 Add `test_s1_sc3_username_resolution_round_robin` and rename flood test → `test_s1_sc4_flood_wait_handling`; restore 1:1 scenario↔test mapping. (FR-132)
 - [ ] T204 Configure per-module coverage gate (`--cov-fail-under=80` + per-package assertion in CI). (FR-135)
 
@@ -23,16 +23,16 @@
 ## Phase 2: US1 — Outbound dispatch executes end-to-end (P1) 🎯
 
 ### Tests first (red — already authored in tests/fix_extend/)
-- [ ] T210 [P] [US1] `test_worker_ctx_has_db_and_redis` — on_startup populates ctx. (FR-101)
-- [ ] T211 [P] [US1] `test_worker_calls_prepare_and_enqueue_next` + FIFO holds 2nd task queued. (FR-102)
-- [ ] T212 [P] [US1] `test_floodwait_defers_no_early_retry`, `test_ban_marks_banned`, `test_peer_id_invalid_deletes_and_reresolves`. (FR-104)
-- [ ] T213 [P] [US1] `test_deferred_scheduler_reenqueues_due_tasks_idempotent`. (FR-105)
+- [x] T210 [P] [US1] `test_worker_ctx_has_db_and_redis` — on_startup populates ctx. (FR-101)
+- [x] T211 [P] [US1] `test_worker_calls_prepare_and_enqueue_next` + FIFO holds 2nd task queued. (FR-102)
+- [x] T212 [P] [US1] `test_floodwait_defers_no_early_retry`, `test_ban_marks_banned`, `test_peer_id_invalid_deletes_and_reresolves`. (FR-104)
+- [x] T213 [P] [US1] `test_deferred_scheduler_reenqueues_due_tasks_idempotent`. (FR-105)
 
 ### Implementation
-- [ ] T214 [US1] Fix `arq_settings.on_startup` to mutate `ctx` (`ctx['session_maker']`, `ctx['redis']`); add `on_startup` recovery call. (FR-101/120)
-- [ ] T215 [US1] Refactor each worker (`send_message/join_group/react/resolve_username/invite_to_group/warmup_action`) to: open own session, call `BaseTask.prepare()`, set `executing` only after prepare, handle FloodWait/Ban/PeerIdInvalid, call `enqueue_next()` on terminal state. (FR-102/104)
-- [ ] T216 [US1] Fix `BaseTask.enqueue_next` config import; fix `prepare()` to return None when outside working hours. (FR-103/H3)
-- [ ] T217 [US1] Implement `app/workers/recovery.py`: `recover_orphaned_tasks(lease)` + deferred scheduler loop; wire scheduler into a worker/cron. (FR-105/120)
+- [x] T214 [US1] Fix `arq_settings.on_startup` to mutate `ctx` (`ctx['session_maker']`, `ctx['redis']`); add `on_startup` recovery call. (FR-101/120)
+- [x] T215 [US1] Refactor each worker (`send_message/join_group/react/resolve_username/invite_to_group/warmup_action`) to: open own session, call `BaseTask.prepare()`, set `executing` only after prepare, handle FloodWait/Ban/PeerIdInvalid, call `enqueue_next()` on terminal state. (FR-102/104)
+- [x] T216 [US1] Fix `BaseTask.enqueue_next` config import; fix `prepare()` to return None when outside working hours. (FR-103/H3)
+- [x] T217 [US1] Implement `app/workers/recovery.py`: `recover_orphaned_tasks(lease)` + deferred scheduler loop; wire scheduler into a worker/cron. (FR-105/120)
 - [ ] T218 [US1] Reconcile `send_message` contract (recipient_username → resolve → peer_id; optional peer_id fast-path); update `actions.py`, worker, `gateway-api.md`. (FR-113)
 - [ ] T219 [US1] Make gateway ARQ pool a lifespan-managed singleton (no per-request create_pool). (FR-114)
 

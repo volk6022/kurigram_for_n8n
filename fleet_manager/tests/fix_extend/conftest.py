@@ -45,6 +45,98 @@ async def pg_conn(database_url):
         await engine.dispose()
 
 
+from types import SimpleNamespace  # noqa: E402
+
+
+class _FakeClient:
+    """Fake kurigram client (the only sanctioned non-persistence mock — T202/FR-135).
+
+    Behaviour is driven by a shared control dict: set ctl['raise'] to an exception to
+    simulate FloodWait/ban/PeerIdInvalid; set ctl['msg_id'] for send results.
+    """
+
+    def __init__(self, ctl):
+        self.ctl = ctl
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def _maybe_raise(self):
+        exc = self.ctl.get("raise")
+        if exc is not None:
+            raise exc
+
+    async def send_message(self, target, text, reply_to_message_id=None):
+        await self._maybe_raise()
+        return SimpleNamespace(id=self.ctl.get("msg_id", 123))
+
+    async def join_chat(self, target):
+        await self._maybe_raise()
+        return SimpleNamespace(id=555)
+
+    async def send_reaction(self, *a, **k):
+        await self._maybe_raise()
+        return True
+
+    async def add_chat_members(self, *a, **k):
+        await self._maybe_raise()
+        return SimpleNamespace(id=777)
+
+    async def get_users(self, username):
+        await self._maybe_raise()
+        return [SimpleNamespace(id=42, access_hash=99)]
+
+    async def get_me(self):
+        await self._maybe_raise()
+        return SimpleNamespace(id=1)
+
+    async def resolve_peer(self, peer_id):
+        return SimpleNamespace(user_id=peer_id)
+
+
+@pytest.fixture
+def fake_tg():
+    """Patch StatelessManager's client factory with a fake; yield the control dict."""
+    from app.services import stateless_manager
+
+    ctl = {"raise": None, "msg_id": 123}
+
+    def factory(account, credential, proxy):
+        return _FakeClient(ctl)
+
+    stateless_manager.set_client_factory(factory)
+    yield ctl
+    stateless_manager.reset_client_factory()
+
+
+class _FakeArqRedis:
+    """Minimal stand-in for the ARQ redis pool used by enqueue/peer-cache calls."""
+
+    def __init__(self):
+        self.jobs = []
+        self.kv = {}
+
+    async def enqueue_job(self, func, **kwargs):
+        self.jobs.append((func, kwargs))
+
+    async def set(self, key, value, *a, **k):
+        self.kv[key] = value
+
+    async def setex(self, key, ttl, value):
+        self.kv[key] = value
+
+    async def get(self, key):
+        return self.kv.get(key)
+
+
+@pytest.fixture
+def fake_redis():
+    return _FakeArqRedis()
+
+
 @pytest.fixture
 async def redis_conn():
     import redis.asyncio as redis

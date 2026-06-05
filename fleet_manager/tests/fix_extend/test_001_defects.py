@@ -30,14 +30,19 @@ def test_c1_arq_on_startup_populates_ctx_db_and_redis():
 
 # --- C3 / FR-103: enqueue_next must not `import settings` --------------------------
 def test_c3_enqueue_next_uses_app_config_not_bare_import_settings():
+    import re
+
     src = read_source("workers/base_task.py")
-    assert "import settings" not in src, (
+    # Match an actual `import settings` statement, not prose mentioning it.
+    assert not re.search(r"(?m)^\s*import settings\b", src), (
         "base_task.enqueue_next does `import settings` (no such top-level module). "
         "It must use app.core.config.get_settings() (defect C3 / FR-103)."
     )
 
 
 # --- C2 / FR-102: every worker must call BaseTask.prepare() and enqueue_next() ------
+# --- C2 / FR-102: every worker must run through the shared orchestrator that
+#     enforces prepare() (guards/FIFO) and enqueue_next() ------------------------------
 @pytest.mark.parametrize(
     "worker_module",
     [
@@ -51,13 +56,13 @@ def test_c3_enqueue_next_uses_app_config_not_bare_import_settings():
 )
 def test_c2_workers_invoke_prepare_and_enqueue_next(worker_module):
     src = read_source(f"workers/{worker_module}.py")
-    assert "prepare(" in src, (
-        f"{worker_module} never calls BaseTask.prepare(); geo/flood/working-hours/"
-        f"FIFO guards are bypassed (defect C2 / FR-102)."
+    assert "run_task(" in src, (
+        f"{worker_module} must delegate to base_task.run_task (the single path that "
+        f"enforces prepare()/FIFO/enqueue_next) — defect C2 / FR-102."
     )
-    assert "enqueue_next(" in src, (
-        f"{worker_module} never calls BaseTask.enqueue_next(); per-account FIFO queue "
-        f"is never drained (defect C2 / FR-021 / FR-102)."
+    base = read_source("workers/base_task.py")
+    assert "prepare(" in base and "enqueue_next(" in base, (
+        "base_task.run_task must call BaseTask.prepare() and enqueue_next() (FR-102)."
     )
 
 

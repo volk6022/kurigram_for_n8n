@@ -1,12 +1,19 @@
+import logging
+
+from arq import cron
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
+from app.db.session import get_session_maker
 from app.workers.send_message import send_message
 from app.workers.join_group import join_group
 from app.workers.react import react
 from app.workers.resolve_username import resolve_username
 from app.workers.invite_to_group import invite_to_group
 from app.workers.warmup_action import warmup_action
+from app.workers.recovery import recover_orphaned_tasks, reenqueue_due_deferred
+
+logger = logging.getLogger(__name__)
 
 FUNCTIONS = [
     send_message,
@@ -21,15 +28,27 @@ settings = get_settings()
 
 
 async def on_startup(ctx):
-    from app.db import redis_client as redis_helpers
+    """Provide a DB session factory to every job and run crash recovery.
 
-    redis_conn = await redis_helpers.get_redis()
-    return {"redis": redis_conn}
+    NOTE: arq already places its ArqRedis pool in ctx['redis']; we must ADD to ctx,
+    not replace it (the original bug returned a dict that arq ignored, leaving workers
+    with no DB session — defect C1).
+    """
+    ctx["session_maker"] = get_session_maker()
+    session_maker = ctx["session_maker"]
+    async with session_maker() as db:
+        await recover_orphaned_tasks(db, redis=ctx.get("redis"))
 
 
 async def on_shutdown(ctx):
-    if "redis" in ctx:
-        await ctx["redis"].close()
+    pass
+
+
+async def deferred_scheduler_tick(ctx):
+    """Cron job (every 30s): re-enqueue deferred tasks whose window has opened."""
+    session_maker = ctx["session_maker"]
+    async with session_maker() as db:
+        await reenqueue_due_deferred(db, redis=ctx.get("redis"))
 
 
 class WorkerSettings:
@@ -40,3 +59,6 @@ class WorkerSettings:
     on_startup = on_startup
     on_shutdown = on_shutdown
     functions = FUNCTIONS
+    cron_jobs = [
+        cron(deferred_scheduler_tick, second={0, 30}, run_at_startup=False),
+    ]

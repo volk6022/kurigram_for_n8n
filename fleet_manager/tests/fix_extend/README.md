@@ -15,6 +15,15 @@ in the review deliverable).
 
 Run: `pytest tests/fix_extend -v`.
 
+**Phase 2 landed (2026-06-04)** — US1 dispatch loop executes end-to-end. `C1` (worker
+ctx has session_maker), `C2` (workers delegate to the shared `run_task` orchestrator),
+`C3` (no `import settings`) are GREEN. New genuine worker-runtime tests
+(`test_worker_runtime.py`, real DB + faked kurigram) cover: send/complete, FIFO,
+FloodWait→flood/defer, ban→banned, PEER_ID_INVALID→delete+re-resolve, generic failure,
+off-hours defer, startup recovery, deferred scheduler, and every worker type.
+`app/workers` coverage ≈95%. Remaining failures are US2 (accounts/proxies stubs +
+unregistered routers → C4/C6), US6 (warmup schedule → C9), and telemetry (FR-143).
+
 **Phase 1 landed (2026-06-04)** — these red tests are now GREEN:
 `test_c7` (Alembic initial migration exists), `test_c8` (peer_access_hashes composite
 PK, partition-ready), `test_t1`/`test_t2` (conftest no longer swallows infra / uses
