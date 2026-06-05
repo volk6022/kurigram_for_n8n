@@ -66,8 +66,9 @@ def test_c2_workers_invoke_prepare_and_enqueue_next(worker_module):
     )
 
 
-# --- C6 / FR-107: all routers must be registered in main.py ------------------------
-@pytest.mark.parametrize("router", ["accounts", "proxies", "api_credentials", "webhook_events"])
+# --- C6 / FR-107: all real routers must be registered in main.py -------------------
+# (webhook_events is a Pydantic *schemas* module, not a router — excluded.)
+@pytest.mark.parametrize("router", ["accounts", "proxies", "api_credentials"])
 def test_c6_main_registers_all_routers(router):
     src = read_source("main.py")
     assert f"{router}.router" in src or f"include_router({router}" in src, (

@@ -22,13 +22,21 @@ def test_parse_proxy_url_full(manager):
     assert pw == "mypass"
 
 
-def test_parse_proxy_url_no_auth_returns_original_url(manager):
-    # When there is no "@", the function returns the original URL as-is
-    url = "http://proxy.example.com:8080/path"
-    host, port, user, pw = manager.parse_proxy_url(url)
-    assert host == url  # whole URL returned when no auth separator
+def test_parse_proxy_url_no_auth(manager):
+    # No credentials: host/port parsed, user/pass None (urlparse-based).
+    host, port, user, pw = manager.parse_proxy_url("http://proxy.example.com:8080/path")
+    assert host == "proxy.example.com"
     assert port == 8080
-    assert user is None
+    assert user is None and pw is None
+
+
+def test_parse_proxy_url_socks5_with_underscore_login(manager):
+    # socks5 scheme + provider login encoding the exit country (puls-proxy style).
+    host, port, user, pw = manager.parse_proxy_url(
+        "socks5://abc__cr.us:secret@np.puls-proxy.com:11000"
+    )
+    assert host == "np.puls-proxy.com" and port == 11000
+    assert user == "abc__cr.us" and pw == "secret"
 
 
 def test_parse_proxy_url_username_only(manager):

@@ -15,6 +15,16 @@ in the review deliverable).
 
 Run: `pytest tests/fix_extend -v`.
 
+**Phase 3 landed (2026-06-04)** — US2 account & proxy lifecycle is real. `C4`
+(onboarding persists, preserving imported Desktop fingerprint + api_id per FR-146) and
+`C6` (accounts/proxies/api-credentials routers registered + auth-protected) are GREEN.
+New `test_onboarding_real.py` (real DB + real routes): onboarding persists / geo-mismatch
+creates nothing / datacenter rejected / batch 1:1 proxies / reserve pool / api-credential
+dup 409 / unban / reactivate (health monkeypatched) / get / proxy reassign. `parse_proxy_url`
+rewritten on urlparse (socks5 fix). Coverage made greenlet-aware (SQLAlchemy async bridge):
+TOTAL ~86%, api modules ≥83%. Remaining sub-80% (`geo_match` GeoIP-reader, `proxy_manager`
+health-loop) are network/GeoIP boundaries for later phases.
+
 **Phase 2 landed (2026-06-04)** — US1 dispatch loop executes end-to-end. `C1` (worker
 ctx has session_maker), `C2` (workers delegate to the shared `run_task` orchestrator),
 `C3` (no `import settings`) are GREEN. New genuine worker-runtime tests

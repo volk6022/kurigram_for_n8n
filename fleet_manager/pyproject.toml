@@ -54,6 +54,9 @@ addopts = "-ra --strict-markers"
 [tool.coverage.run]
 source = ["app"]
 omit = ["app/db/models.py", "migrations/*", "scripts/*"]
+# SQLAlchemy async runs request handlers through a greenlet bridge; without this,
+# coverage under-reports ASGI endpoint code (FR-135).
+concurrency = ["thread", "greenlet"]
 
 [tool.coverage.report]
 exclude_lines = [

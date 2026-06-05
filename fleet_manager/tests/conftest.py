@@ -214,6 +214,8 @@ def account_factory(session_maker):
                     system_lang_code="ru-RU",
                     flood_until=flood_until,
                     warmup_day=warmup_day,
+                    work_start=0,
+                    work_end=24,  # always in-window: keeps worker tests time-independent
                 )
                 session.add(account)
                 await session.flush()

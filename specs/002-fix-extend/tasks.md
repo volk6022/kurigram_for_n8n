@@ -43,17 +43,17 @@
 ## Phase 3: US2 — Account & proxy lifecycle, migrations, partitioning (P1)
 
 ### Tests first
-- [ ] T220 [P] [US2] `test_alembic_upgrade_creates_partitions` (pg_class shows pah_0k…pah_9k) + `downgrade base` clean. (FR-108)
-- [ ] T221 [P] [US2] `test_routers_registered_and_authed` (accounts/proxies/api-credentials reachable, 401 without key). (FR-107)
-- [ ] T222 [P] [US2] onboarding sc1–sc4 with **real persistence** (201 persists; 422 persists nothing). (FR-106)
-- [ ] T223 [P] [US2] reactivate/unban/proxy-swap acceptance with DB assertions. (FR-106/107)
+- [x] T220 [P] [US2] `test_alembic_upgrade_creates_partitions` (pg_class shows pah_0k…pah_9k) + `downgrade base` clean. (FR-108)
+- [x] T221 [P] [US2] `test_routers_registered_and_authed` (accounts/proxies/api-credentials reachable, 401 without key). (FR-107)
+- [x] T222 [P] [US2] onboarding sc1–sc4 with **real persistence** (201 persists; 422 persists nothing). (FR-106)
+- [x] T223 [P] [US2] reactivate/unban/proxy-swap acceptance with DB assertions. (FR-106/107)
 
 ### Implementation
 - [x] T224 [US2] Author `migrations/versions/0001_initial.py`: all 8 entities, raw-SQL partitioned `peer_access_hashes` (composite PK + 10 partitions), partial unique index on `proxies.account_id`, GlobalPeer.peer_id UNIQUE. (FR-108/109/114)
 - [x] T225 [US2] Update ORM `PeerAccessHash` to composite PK `(account_id, peer_id)` mapping the partitioned parent; add GlobalPeer unique. (FR-109/114)
-- [ ] T226 [US2] Implement `accounts.py` (onboarding, get, proxy reassign, reactivate, unban) per gateway-api.md, persisted. Onboarding MUST preserve an imported session's original fingerprint + api_id/api_hash (FR-146); only generate a fingerprint when none is supplied. (FR-106/146)
-- [ ] T227 [US2] Implement `proxies.py` (reserve add w/ GeoIP+health) and validate `api_credentials.py` (uniqueness, ≤100). (FR-106)
-- [ ] T228 [US2] Register all routers in `main.py`; start ProxyManager 5-min health loop + failover in lifespan. (FR-107)
+- [x] T226 [US2] Implement `accounts.py` (onboarding, get, proxy reassign, reactivate, unban) per gateway-api.md, persisted. Onboarding MUST preserve an imported session's original fingerprint + api_id/api_hash (FR-146); only generate a fingerprint when none is supplied. (FR-106/146)
+- [x] T227 [US2] Implement `proxies.py` (reserve add w/ GeoIP+health) and validate `api_credentials.py` (uniqueness, ≤100). (FR-106)
+- [x] T228 [US2] Register all routers in `main.py`; start ProxyManager 5-min health loop + failover in lifespan. (FR-107)
 
 **Checkpoint**: SC-102 passes; onboarding/proxy lifecycle real.
 
