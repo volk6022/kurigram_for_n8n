@@ -51,7 +51,7 @@
 ### Implementation
 - [x] T224 [US2] Author `migrations/versions/0001_initial.py`: all 8 entities, raw-SQL partitioned `peer_access_hashes` (composite PK + 10 partitions), partial unique index on `proxies.account_id`, GlobalPeer.peer_id UNIQUE. (FR-108/109/114)
 - [x] T225 [US2] Update ORM `PeerAccessHash` to composite PK `(account_id, peer_id)` mapping the partitioned parent; add GlobalPeer unique. (FR-109/114)
-- [ ] T226 [US2] Implement `accounts.py` (onboarding, get, proxy reassign, reactivate, unban) per gateway-api.md, persisted. (FR-106)
+- [ ] T226 [US2] Implement `accounts.py` (onboarding, get, proxy reassign, reactivate, unban) per gateway-api.md, persisted. Onboarding MUST preserve an imported session's original fingerprint + api_id/api_hash (FR-146); only generate a fingerprint when none is supplied. (FR-106/146)
 - [ ] T227 [US2] Implement `proxies.py` (reserve add w/ GeoIP+health) and validate `api_credentials.py` (uniqueness, ≤100). (FR-106)
 - [ ] T228 [US2] Register all routers in `main.py`; start ProxyManager 5-min health loop + failover in lifespan. (FR-107)
 
