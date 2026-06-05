@@ -35,7 +35,28 @@ cd fleet_manager
 python scripts/gen_session.py     # interactive: api_id, api_hash, phone, code, (2FA)
 # copies out a kurigram session_string — store it for onboarding
 ```
-**Expected**: a non-empty session string; the account is reachable (the script can print `get_me()`).
+
+**Importing an existing bought session instead of authing:**
+
+```bash
+# (a) Telegram Desktop tdata folder -> kurigram session string (no network, no re-login;
+#     preserves the original auth key + api_id, so identity is unchanged — FR-146):
+pip install opentele kurigram TgCrypto
+python scripts/tdata_to_session.py --tdata /path/to/tdata --user-id <id_from_meta_json>
+#   verify the packer on any machine first:  python scripts/tdata_to_session.py --self-test
+
+# (b) Validate the session + proxy + fingerprint with a zero-risk get_me() (M0 step 1):
+python scripts/smoke_session.py --meta account.json \
+  --session-string "<from step (a)>" \
+  --proxy "socks5://<login>__cr.<country>:<password>@np.puls-proxy.com:11000"
+```
+
+> Run (a)/(b) on a host whose IP the proxy provider has whitelisted (a cloud sandbox is
+> rejected by residential providers). The proxy exit country (`__cr.<country>`) MUST match
+> the account's phone country. A Desktop session keeps its Desktop fingerprint — never
+> re-fingerprint it as Android (ban trigger).
+
+**Expected**: a non-empty session string; `smoke_session.py` prints `OK connected as: id=… username=… phone=…`.
 **Record**: session string, phone, phone country, the proxy URL you will pair, use_case.
 
 ---
