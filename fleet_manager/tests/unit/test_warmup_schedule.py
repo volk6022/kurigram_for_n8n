@@ -16,7 +16,7 @@ def test_warmup_schedule_tier_progression_reactions_7days():
         warmup_day = 0
 
     actions = pipeline.get_allowed_actions(MockAccount())
-    assert "profile_view" in actions
+    assert "profile_setup" in actions
 
 
 def test_warmup_schedule_tier_progression_cold_dm_30days():
@@ -28,7 +28,7 @@ def test_warmup_schedule_tier_progression_cold_dm_30days():
         warmup_day = 0
 
     actions = pipeline.get_allowed_actions(MockAccount())
-    assert "profile_view" in actions
+    assert "profile_setup" in actions
 
 
 def test_warmup_schedule_advance_tier_fires_webhook():

@@ -63,6 +63,8 @@ async def main():
 
             try:
                 client = Client(
+                    name=f"watch_{account_id}",
+                    in_memory=True,
                     session_string=account.session_string,
                     api_id=credential.api_id,
                     api_hash=credential.api_hash,
@@ -74,8 +76,10 @@ async def main():
                     system_lang_code=account.system_lang_code,
                 )
 
-                @client.on(filters.incoming_message)
-                async def handle_msg(client, message):
+                # bind account_id per-iteration (default arg) so every handler
+                # attributes messages to its OWN account, not the loop's last (H4).
+                @client.on_message(filters.incoming)
+                async def handle_msg(client, message, account_id=account_id):
                     await UpdateHandler().handle_new_message(
                         client=client,
                         account_id=account_id,
@@ -112,12 +116,28 @@ async def main():
 
     heartbeat_task = asyncio.create_task(heartbeat_loop())
 
-    async with clients:
-        tasks = [asyncio.create_task(c.start()) for c in clients]
-        await asyncio.gather(*tasks)
+    # Start every monitored client (each connects through its proxy) and keep the
+    # process alive so the incoming-message handlers fire. A single bad proxy must
+    # not abort the whole shard, so each start() is guarded independently.
+    started = []
+    for c in clients:
+        try:
+            await c.start()
+            started.append(c)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"client_start_failed: {e}")
 
-    memory_task.cancel()
-    heartbeat_task.cancel()
+    logger.info(f"watcher_running process_id={process_id} started={len(started)}")
+    try:
+        await asyncio.Event().wait()  # run until the process is cancelled/killed
+    finally:
+        for c in started:
+            try:
+                await c.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        memory_task.cancel()
+        heartbeat_task.cancel()
 
 
 if __name__ == "__main__":

@@ -1,93 +1,102 @@
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
 from app.core.constants import WarmupTier
 
 
-@dataclass
-class WarmupConfig:
-    tier: str
-    days_min: int
-    actions: list[str]
-
-
+# Authoritative warmup schedule — data-model.md §9 (FR-110, fixes defect C9).
+# Per-tier `days` are DURATIONS in that tier; the per-use-case total equals their
+# sum (reactions 7 / join_groups 14 / cold_dm 30 / inviting 45). Tier advancement
+# uses the CUMULATIVE day threshold (days summed fresh..current), so a `fresh`
+# account emits zero cold messages until it reaches `ready`.
 WARMUP_SCHEDULES = {
     "reactions": {
-        "fresh": WarmupConfig(
-            "fresh", 3, ["profile_view", "channel_subscribe", "react"]
-        ),
-        "basic": WarmupConfig(
-            "basic", 7, ["profile_view", "channel_subscribe", "react", "send_message"]
-        ),
-        "intermediate": WarmupConfig(
-            "intermediate", 14, ["profile_view", "react", "send_message"]
-        ),
-        "ready": WarmupConfig("ready", 21, ["send_message", "join_group"]),
+        "total_days": 7,
+        "tiers": {
+            "fresh":        {"days": 1, "actions": ["profile_setup", "subscribe_channels", "read"]},
+            "basic":        {"days": 2, "actions": ["react", "read", "subscribe_channels"]},
+            "intermediate": {"days": 2, "actions": ["react", "forward", "read"]},
+            "ready":        {"days": 2, "actions": ["react", "send_message"]},
+        },
     },
     "join_groups": {
-        "fresh": WarmupConfig("fresh", 3, ["profile_view"]),
-        "basic": WarmupConfig("basic", 7, ["profile_view", "channel_subscribe"]),
-        "intermediate": WarmupConfig(
-            "intermediate", 14, ["channel_subscribe", "join_group"]
-        ),
-        "ready": WarmupConfig("ready", 21, ["join_group"]),
+        "total_days": 14,
+        "tiers": {
+            "fresh":        {"days": 2, "actions": ["profile_setup", "read"]},
+            "basic":        {"days": 4, "actions": ["react", "read", "subscribe_channels"]},
+            "intermediate": {"days": 4, "actions": ["join_group", "react", "read"]},
+            "ready":        {"days": 4, "actions": ["join_group", "send_message"]},
+        },
     },
     "cold_dm": {
-        "fresh": WarmupConfig("fresh", 7, ["profile_view"]),
-        "basic": WarmupConfig("basic", 14, ["profile_view", "react"]),
-        "intermediate": WarmupConfig("intermediate", 21, ["react", "send_message"]),
-        "ready": WarmupConfig("ready", 30, ["send_message"]),
+        "total_days": 30,
+        "tiers": {
+            "fresh":        {"days": 5, "actions": ["profile_setup", "read", "subscribe_channels"]},
+            "basic":        {"days": 8, "actions": ["react", "read", "cross_message_reply"]},
+            "intermediate": {"days": 10, "actions": ["cross_message_reply", "react", "read"]},
+            "ready":        {"days": 7, "actions": ["send_message", "react"]},
+        },
     },
     "inviting": {
-        "fresh": WarmupConfig("fresh", 3, ["profile_view"]),
-        "basic": WarmupConfig("basic", 7, ["profile_view", "channel_subscribe"]),
-        "intermediate": WarmupConfig(
-            "intermediate", 14, ["channel_subscribe", "invite_to_group"]
-        ),
-        "ready": WarmupConfig("ready", 21, ["invite_to_group"]),
+        "total_days": 45,
+        "tiers": {
+            "fresh":        {"days": 7, "actions": ["profile_setup", "read", "subscribe_channels"]},
+            "basic":        {"days": 12, "actions": ["react", "cross_message_reply", "read"]},
+            "intermediate": {"days": 14, "actions": ["join_group", "react", "cross_message_reply"]},
+            "ready":        {"days": 12, "actions": ["invite_to_group", "send_message"]},
+        },
     },
 }
+
+TIER_ORDER = ["fresh", "basic", "intermediate", "ready"]
+
+
+def _tiers(use_case: str) -> dict:
+    sched = WARMUP_SCHEDULES.get(use_case)
+    return sched["tiers"] if sched else {}
+
+
+def _cumulative_days(use_case: str, through_tier: str) -> int:
+    """Warmup-days required to COMPLETE `through_tier` (sum of every tier's `days`
+    from fresh up to and including it)."""
+    tiers = _tiers(use_case)
+    total = 0
+    for t in TIER_ORDER:
+        cfg = tiers.get(t)
+        if cfg:
+            total += cfg["days"]
+        if t == through_tier:
+            break
+    return total
 
 
 class WarmupPipeline:
     def get_allowed_actions(self, account) -> list[str]:
-        use_case = account.use_case
-        tier = account.warmup_tier
-
-        if use_case not in WARMUP_SCHEDULES:
-            return []
-
-        schedule = WARMUP_SCHEDULES[use_case]
-
-        if tier not in schedule:
-            return []
-
-        return schedule[tier].actions
+        cfg = _tiers(account.use_case).get(account.warmup_tier)
+        return list(cfg["actions"]) if cfg else []
 
     async def advance_tier_if_due(self, account, db, webhook_sender) -> Optional[str]:
         if account.warmup_day < 0 or account.warmup_tier == WarmupTier.READY:
             return None
 
         use_case = account.use_case
-        schedule = WARMUP_SCHEDULES.get(use_case, {})
+        if use_case not in WARMUP_SCHEDULES:
+            return None
 
-        tier_order = ["fresh", "basic", "intermediate", "ready"]
         current_tier = account.warmup_tier
-
-        if current_tier not in tier_order:
+        if current_tier not in TIER_ORDER:
             return None
 
-        current_idx = tier_order.index(current_tier)
-        current_config = schedule.get(current_tier)
-
-        if current_config is None or account.warmup_day < current_config.days_min:
+        current_idx = TIER_ORDER.index(current_tier)
+        if current_idx + 1 >= len(TIER_ORDER):
             return None
 
-        if current_idx + 1 >= len(tier_order):
+        # Advance only after the account has spent the full cumulative day budget
+        # for the current tier (per-tier `days` summed fresh..current) — FR-110.
+        if account.warmup_day < _cumulative_days(use_case, current_tier):
             return None
 
-        new_tier = tier_order[current_idx + 1]
+        new_tier = TIER_ORDER[current_idx + 1]
 
         if new_tier != account.warmup_tier:
             from app.core.constants import AccountStatus

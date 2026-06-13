@@ -23,7 +23,9 @@ class ProxyManager:
         _h, _p, username, _pw = self.parse_proxy_url(url)
         if username and "__cr." in username:
             tail = username.split("__cr.", 1)[1]
-            cc = tail.replace("_", ".").split(".")[0]
+            # the country is the leading token; puls appends params after it with
+            # either '.' or ';' (e.g. "ru;sessttl.10"), so split on both.
+            cc = tail.replace("_", ".").replace(";", ".").split(".")[0]
             if len(cc) == 2 and cc.isalpha():
                 return cc.upper()
         return None

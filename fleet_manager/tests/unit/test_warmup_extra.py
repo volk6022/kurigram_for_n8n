@@ -59,8 +59,9 @@ async def test_advance_tier_if_due_unknown_tier_returns_none(pipeline):
 
 @pytest.mark.asyncio
 async def test_advance_tier_if_due_not_enough_days_returns_none(pipeline):
-    # reactions basic requires 7 days; warmup_day=5 is not enough
-    account = _mock_account(tier="basic", use_case="reactions", warmup_day=5)
+    # reactions completes 'basic' at cumulative day 3 (fresh 1 + basic 2, FR-110);
+    # warmup_day=2 is not enough to advance out of basic.
+    account = _mock_account(tier="basic", use_case="reactions", warmup_day=2)
     result = await pipeline.advance_tier_if_due(account, AsyncMock(), MagicMock())
     assert result is None
 

@@ -8,7 +8,10 @@ async def resolve_username(ctx, task_id: int) -> dict:
         async def action(client):
             username = payload["username"]
             users = await client.get_users(username)
-            user = users[0] if isinstance(users, (list, tuple)) else users
+            if isinstance(users, (list, tuple)):
+                user = users[0] if users else None  # empty => not a user (e.g. channel)
+            else:
+                user = users
             if not user:
                 return None
             return {
