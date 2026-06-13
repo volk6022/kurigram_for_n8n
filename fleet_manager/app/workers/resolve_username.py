@@ -1,73 +1,35 @@
-from app.core.constants import TaskStatus
-from app.db.redis_client import peer_cache_set, get_redis
-from app.services.stateless_manager import StatelessManager
-from app.services.webhook_sender import WebhookSender
+from app.db.redis_client import peer_cache_set
+from app.services.peer_resolver import PeerResolver
+from app.workers.base_task import run_task
 
 
 async def resolve_username(ctx, task_id: int) -> dict:
-    db = ctx["db"]
-
-    from sqlalchemy import select
-    from app.db.models import Task as TaskModel
-
-    stmt = select(TaskModel).where(TaskModel.id == task_id)
-    result = await db.execute(stmt)
-    task = result.scalar_one_or_none()
-
-    if not task:
-        return {"error": "task_not_found"}
-
-    task.status = TaskStatus.EXECUTING
-    await db.commit()
-
-    manager = StatelessManager()
-
-    try:
-
-        async def do_resolve(client, username: str):
+    def builder(payload):
+        async def action(client):
+            username = payload["username"]
             users = await client.get_users(username)
-            if users:
-                user = users[0]
-                await peer_cache_set(await get_redis(), username, user.id)
-                return {"peer_id": user.id, "username": username}
-            return None
+            user = users[0] if isinstance(users, (list, tuple)) else users
+            if not user:
+                return None
+            return {
+                "peer_id": user.id,
+                "username": username,
+                "access_hash": int(getattr(user, "access_hash", 0) or 0),
+            }
 
-        payload = task.payload
-        result = await manager.execute(
-            task.account_id, lambda c: do_resolve(c, payload["username"]), db
+        return action
+
+    async def post_process(db, redis, account, payload, result):
+        if not result or result.get("peer_id") is None:
+            return
+        await PeerResolver().upsert_peer(
+            db,
+            peer_id=result["peer_id"],
+            username=payload["username"],
+            access_hash=result.get("access_hash", 0),
+            account_id=account.id,
         )
+        if redis is not None:
+            await peer_cache_set(redis, payload["username"], result["peer_id"])
 
-        task.status = TaskStatus.COMPLETE
-        task.result = result
-        await db.commit()
-
-        if task.webhook_url:
-            await WebhookSender().send(
-                delivery_id=task.id,
-                url=task.webhook_url,
-                payload={
-                    "event": "task_complete",
-                    "task_id": task.external_id,
-                    "result": result,
-                },
-            )
-
-        return result
-
-    except Exception as e:
-        task.status = TaskStatus.FAILED
-        task.error_code = str(type(e).__name__)
-        await db.commit()
-
-        if task.webhook_url:
-            await WebhookSender().send(
-                delivery_id=task.id,
-                url=task.webhook_url,
-                payload={
-                    "event": "task_failed",
-                    "task_id": task.external_id,
-                    "error_code": task.error_code,
-                },
-            )
-
-        return {"error": str(e)}
+    return await run_task(ctx, task_id, builder, post_process=post_process)

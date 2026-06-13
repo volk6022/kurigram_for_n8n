@@ -86,24 +86,18 @@ async def test_prepare_proceeds_when_flood_until_in_past():
 
 
 @pytest.mark.asyncio
-async def test_prepare_returns_none_when_executing_task_exists():
+async def test_prepare_is_pure_gate_fifo_handled_by_run_task():
+    # New design (FR-102): prepare is a pure account-runnability gate. Per-account
+    # FIFO (one executing task at a time) is enforced in run_task, not prepare. So a
+    # runnable account yields {"account": account} regardless of other executing tasks.
     account = _make_account()
-    executing_task = MagicMock()
-
-    db = AsyncMock()
-    account_result = MagicMock()
-    account_result.scalar_one_or_none.return_value = account
-    executing_result = MagicMock()
-    executing_result.scalar_one_or_none.return_value = executing_task
-
-    # Two execute calls: fetch account, then check executing task
-    db.execute.side_effect = [account_result, executing_result]
+    db = _make_db(account=account)
 
     with patch("app.workers.base_task.working_hours.WorkingHoursGuard") as mock_guard:
         mock_guard.return_value.check.return_value = (True, None)
         result = await BaseTask.prepare({}, 1, db)
 
-    assert result is None
+    assert result == {"account": account}
 
 
 @pytest.mark.asyncio
@@ -130,28 +124,18 @@ def respx_mock_ctx():
 
 
 @pytest.mark.asyncio
-async def test_prepare_outside_working_hours_defers_task():
+async def test_prepare_returns_none_outside_working_hours():
+    # New design: prepare returns None when outside the working window; run_task is
+    # responsible for setting the task's deferred_until (verified in worker-runtime tests).
     account = _make_account()
-    queued_task = MagicMock()
-    queued_task.status = TaskStatus.QUEUED
-
-    db = AsyncMock()
-    account_result = MagicMock()
-    account_result.scalar_one_or_none.return_value = account
-    queued_result = MagicMock()
-    queued_result.scalar_one_or_none.return_value = queued_task
-    executing_result = MagicMock()
-    executing_result.scalar_one_or_none.return_value = None
-
-    db.execute.side_effect = [account_result, queued_result, executing_result]
+    db = _make_db(account=account)
 
     deferred_until = datetime.now(timezone.utc) + timedelta(hours=8)
     with patch("app.workers.base_task.working_hours.WorkingHoursGuard") as mock_guard:
         mock_guard.return_value.check.return_value = (False, deferred_until)
         result = await BaseTask.prepare({}, 1, db)
 
-    assert queued_task.status == TaskStatus.DEFERRED
-    assert queued_task.deferred_until == deferred_until
+    assert result is None
 
 
 @pytest.mark.asyncio

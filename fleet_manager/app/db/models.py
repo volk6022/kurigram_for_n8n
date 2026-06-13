@@ -45,7 +45,7 @@ class Account(Base):
     app_version: Mapped[str] = mapped_column(String(20), nullable=False)
     lang_code: Mapped[str] = mapped_column(String(10), nullable=False)
     system_lang_code: Mapped[str] = mapped_column(String(10), nullable=False)
-    work_start: Mapped[int] = mapped_column(Integer, nullable=False, default=9)
+    work_start: Mapped[int] = mapped_column(Integer, nullable=False, default=8)
     work_end: Mapped[int] = mapped_column(Integer, nullable=False, default=22)
     flood_until: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -122,6 +122,9 @@ class Task(Base):
         DateTime(timezone=True), nullable=True
     )
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default="now()"
     )
@@ -159,7 +162,8 @@ class GlobalPeer(Base):
     __tablename__ = "global_peers"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    peer_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # FR-114: peer_id is globally unique (username -> peer_id mapping).
+    peer_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
     username: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     first_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     last_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -171,29 +175,26 @@ class GlobalPeer(Base):
         DateTime(timezone=True), server_default="now()", onupdate=func.now()
     )
 
-    access_hashes: Mapped[list["PeerAccessHash"]] = relationship(
-        "PeerAccessHash", back_populates="global_peer"
-    )
-
 
 class PeerAccessHash(Base):
+    """Per-account access hashes (Principle IV / FR-109).
+
+    Composite PK (account_id, peer_id); the physical table is RANGE-partitioned by
+    account_id (10 partitions) — partitioning is created by the Alembic migration in
+    raw SQL (SQLAlchemy cannot declare PARTITION BY). access_hash is the 64-bit
+    Telegram value and is NEVER shared across accounts or stored in Redis.
+    """
+
     __tablename__ = "peer_access_hashes"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    global_peer_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("global_peers.id"), nullable=False
+    account_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("accounts.id"), primary_key=True
     )
-    account_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    access_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
+    peer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    access_hash: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_min: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    obtained_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default="now()"
-    )
-
-    global_peer: Mapped["GlobalPeer"] = relationship(
-        "GlobalPeer", back_populates="access_hashes"
-    )
-    __table_args__ = (
-        UniqueConstraint("global_peer_id", "account_id", name="uq_peer_access_hash"),
     )
 
 

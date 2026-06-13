@@ -11,31 +11,53 @@ logger = logging.getLogger(__name__)
 
 class ProxyManager:
     def __init__(self):
-        self.validator = GeoMatchValidator()
+        settings = get_settings()
+        self.validator = GeoMatchValidator(
+            getattr(settings, "GEOIP_CITY_DB_PATH", "") or "",
+            getattr(settings, "GEOIP_ASN_DB_PATH", "") or "",
+        )
+
+    def country_from_login_hint(self, url: str) -> Optional[str]:
+        """Some residential providers encode the exit country in the proxy login,
+        e.g. puls-proxy `<login>__cr.us`. Returns an ISO-3166 alpha-2 or None."""
+        _h, _p, username, _pw = self.parse_proxy_url(url)
+        if username and "__cr." in username:
+            tail = username.split("__cr.", 1)[1]
+            cc = tail.replace("_", ".").split(".")[0]
+            if len(cc) == 2 and cc.isalpha():
+                return cc.upper()
+        return None
+
+    def resolve_country(self, url: str, explicit: Optional[str] = None) -> Optional[str]:
+        """Determine the proxy exit country: explicit > GeoIP (if mmdb) > login hint."""
+        if explicit:
+            return explicit.upper()
+        host, _p, _u, _pw = self.parse_proxy_url(url)
+        country, _asn, _tz = self.validator.get_proxy_info(host)
+        if country and country != "XX":
+            return country
+        return self.country_from_login_hint(url)
 
     def parse_proxy_url(
         self, url: str
     ) -> tuple[str, int, Optional[str], Optional[str]]:
-        parts = url.replace("http://", "").replace("https://", "").split("@")
+        """Parse socks5://user:pass@host:port (or http/https) robustly."""
+        from urllib.parse import urlparse, unquote
 
-        if len(parts) != 2:
-            return url, 8080, None, None
-
-        auth, host_port = parts
-        host_port = host_port.split("/")[0]
-
-        if ":" in host_port:
-            host, port = host_port.split(":")
-            port = int(port)
-        else:
-            host = host_port
-            port = 8080
-
-        if ":" in auth:
-            username, password = auth.split(":")
+        u = urlparse(url)
+        if u.hostname:
+            host = u.hostname
+            port = u.port or (1080 if (u.scheme or "").startswith("socks") else 8080)
+            username = unquote(u.username) if u.username else None
+            password = unquote(u.password) if u.password else None
             return host, port, username, password
 
-        return host, port, auth, None
+        # Fallback for scheme-less "host:port"
+        host_port = url.split("/")[0]
+        if ":" in host_port:
+            host, port = host_port.rsplit(":", 1)
+            return host, int(port), None, None
+        return host_port, 8080, None, None
 
     async def geo_validate(
         self, url: str, phone_country: str, db
