@@ -124,6 +124,25 @@ async def create_action(
             detail="Geographic mismatch: account set to sleeping",
         )
 
+    # Warmup gate (FR-110 / G4): an account may only perform actions its current
+    # warmup tier permits — a `fresh` account cannot send cold messages until it
+    # has warmed up to the tier that unlocks the action (see config/safety.yaml,
+    # hot-reloadable). resolve_username is an infra lookup, not a behavioural risk,
+    # so it is exempt.
+    if request.action != "resolve_username":
+        from app.services.warmup import WarmupPipeline
+
+        allowed = WarmupPipeline().get_allowed_actions(account)
+        if request.action not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Account not warmed for '{request.action}' "
+                    f"(use_case={account.use_case}, warmup_tier={account.warmup_tier}). "
+                    f"Allowed now: {allowed}."
+                ),
+            )
+
     task_external_id = str(uuid.uuid4())
     task = Task(
         external_id=task_external_id,

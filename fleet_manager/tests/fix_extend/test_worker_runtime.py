@@ -100,6 +100,52 @@ async def test_fifo_second_task_waits(account_factory, session_maker, fake_tg, f
     assert task_b.status == TaskStatus.QUEUED
 
 
+# --- FR-021: claim is atomic — refuses when another task is executing -------------
+@pytest.mark.asyncio
+async def test_claim_rejects_when_other_executing(account_factory, session_maker):
+    from app.workers.base_task import BaseTask
+
+    acc = (await account_factory(status="active"))["account_id"]
+    await _mk_task(
+        session_maker, acc, status=TaskStatus.EXECUTING, started_at=datetime.now(timezone.utc)
+    )
+    tid_b = await _mk_task(session_maker, acc)
+
+    async with session_maker() as s:
+        task_b = (await s.execute(select(Task).where(Task.id == tid_b))).scalar_one()
+        assert await BaseTask._claim_for_execution(s, task_b) is False
+
+    async with session_maker() as s:
+        task_b = (await s.execute(select(Task).where(Task.id == tid_b))).scalar_one()
+    assert task_b.status == TaskStatus.QUEUED
+
+
+# --- FR-021: only the head of the per-account queue may claim ---------------------
+@pytest.mark.asyncio
+async def test_claim_only_head_of_queue(account_factory, session_maker):
+    from app.workers.base_task import BaseTask
+
+    acc = (await account_factory(status="active"))["account_id"]
+    tid_a = await _mk_task(session_maker, acc)  # older → queue head
+    tid_b = await _mk_task(session_maker, acc)  # younger
+
+    # The younger task is NOT the head → it must not claim.
+    async with session_maker() as s:
+        task_b = (await s.execute(select(Task).where(Task.id == tid_b))).scalar_one()
+        assert await BaseTask._claim_for_execution(s, task_b) is False
+
+    # The head claims and becomes EXECUTING.
+    async with session_maker() as s:
+        task_a = (await s.execute(select(Task).where(Task.id == tid_a))).scalar_one()
+        assert await BaseTask._claim_for_execution(s, task_a) is True
+
+    async with session_maker() as s:
+        a = (await s.execute(select(Task).where(Task.id == tid_a))).scalar_one()
+        b = (await s.execute(select(Task).where(Task.id == tid_b))).scalar_one()
+    assert a.status == TaskStatus.EXECUTING
+    assert b.status == TaskStatus.QUEUED
+
+
 # --- FR-013: FloodWait defers, no early retry, account -> flood -------------------
 @pytest.mark.asyncio
 async def test_floodwait_defers(account_factory, session_maker, fake_tg, fake_redis):

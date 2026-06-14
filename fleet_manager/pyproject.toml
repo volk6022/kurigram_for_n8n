@@ -22,6 +22,11 @@ dependencies = [
     "python-multipart>=0.0.20",
     "structlog>=24.4.0",
     "psutil>=7.2.2",
+    "pyqt5-qt5==5.15.2",
+    "pyqt5-sip>=12.11",
+    "opentele==1.15.1",
+    "pyqt5==5.15.9",
+    "pyyaml>=6.0.3",
 ]
 
 [project.optional-dependencies]

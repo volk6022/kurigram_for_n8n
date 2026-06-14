@@ -3,13 +3,30 @@ from fastapi import FastAPI
 
 from app.core.config import get_settings
 from app.core import logging as app_logging
-from app.api.v1 import actions, fleet, accounts, proxies, api_credentials
+from app.core import safety_config
+from app.api.v1 import actions, fleet, accounts, proxies, api_credentials, admin
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.validate()
+
+    # Load ban-safety config (warmup schedules + rate limits) and, on POSIX,
+    # allow `kill -HUP <pid>` to hot-reload it (FR-145). The reload endpoint
+    # POST /v1/admin/reload-safety works on every platform.
+    summary = safety_config.reload()
+    app_logging.get_logger("startup").info(f"safety_config_loaded: {summary}")
+    try:
+        import signal
+
+        if hasattr(signal, "SIGHUP"):
+            def _on_sighup(*_a):
+                safety_config.reload()
+
+            signal.signal(signal.SIGHUP, _on_sighup)
+    except Exception:  # noqa: BLE001 — signal handler is best-effort
+        pass
 
     try:
         from app.db.session import get_engine
@@ -74,6 +91,7 @@ def create_app() -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(proxies.router)
     app.include_router(api_credentials.router)
+    app.include_router(admin.router)
 
     return app
 

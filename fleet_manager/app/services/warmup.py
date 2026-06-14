@@ -2,57 +2,15 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from app.core.constants import WarmupTier
-
-
-# Authoritative warmup schedule — data-model.md §9 (FR-110, fixes defect C9).
-# Per-tier `days` are DURATIONS in that tier; the per-use-case total equals their
-# sum (reactions 7 / join_groups 14 / cold_dm 30 / inviting 45). Tier advancement
-# uses the CUMULATIVE day threshold (days summed fresh..current), so a `fresh`
-# account emits zero cold messages until it reaches `ready`.
-WARMUP_SCHEDULES = {
-    "reactions": {
-        "total_days": 7,
-        "tiers": {
-            "fresh":        {"days": 1, "actions": ["profile_setup", "subscribe_channels", "read"]},
-            "basic":        {"days": 2, "actions": ["react", "read", "subscribe_channels"]},
-            "intermediate": {"days": 2, "actions": ["react", "forward", "read"]},
-            "ready":        {"days": 2, "actions": ["react", "send_message"]},
-        },
-    },
-    "join_groups": {
-        "total_days": 14,
-        "tiers": {
-            "fresh":        {"days": 2, "actions": ["profile_setup", "read"]},
-            "basic":        {"days": 4, "actions": ["react", "read", "subscribe_channels"]},
-            "intermediate": {"days": 4, "actions": ["join_group", "react", "read"]},
-            "ready":        {"days": 4, "actions": ["join_group", "send_message"]},
-        },
-    },
-    "cold_dm": {
-        "total_days": 30,
-        "tiers": {
-            "fresh":        {"days": 5, "actions": ["profile_setup", "read", "subscribe_channels"]},
-            "basic":        {"days": 8, "actions": ["react", "read", "cross_message_reply"]},
-            "intermediate": {"days": 10, "actions": ["cross_message_reply", "react", "read"]},
-            "ready":        {"days": 7, "actions": ["send_message", "react"]},
-        },
-    },
-    "inviting": {
-        "total_days": 45,
-        "tiers": {
-            "fresh":        {"days": 7, "actions": ["profile_setup", "read", "subscribe_channels"]},
-            "basic":        {"days": 12, "actions": ["react", "cross_message_reply", "read"]},
-            "intermediate": {"days": 14, "actions": ["join_group", "react", "cross_message_reply"]},
-            "ready":        {"days": 12, "actions": ["invite_to_group", "send_message"]},
-        },
-    },
-}
-
-TIER_ORDER = ["fresh", "basic", "intermediate", "ready"]
+from app.core import safety_config
+# Re-exported so the FR-110 / data-model §9 test can assert on the canonical
+# defaults; the LIVE values are read through safety_config (hot-reloadable, FR-145).
+from app.core.safety_defaults import TIER_ORDER, WARMUP_SCHEDULES  # noqa: F401
 
 
 def _tiers(use_case: str) -> dict:
-    sched = WARMUP_SCHEDULES.get(use_case)
+    """Tiers for a use-case from the HOT-reloadable safety config (FR-145)."""
+    sched = safety_config.get_warmup_schedules().get(use_case)
     return sched["tiers"] if sched else {}
 
 

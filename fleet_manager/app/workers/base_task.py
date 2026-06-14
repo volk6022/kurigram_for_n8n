@@ -10,7 +10,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
@@ -97,6 +97,44 @@ class BaseTask:
         return other is not None
 
     @staticmethod
+    async def _claim_for_execution(db, task) -> bool:
+        """Atomically claim `task` for execution under a per-account advisory lock,
+        enforcing strict one-task-at-a-time FIFO (FR-021).
+
+        Two tasks for the SAME account can never both execute: the advisory lock
+        serializes every claim attempt for that account, so the "is anything else
+        executing? + am I the head of the queue?" check and the EXECUTING write are
+        one atomic step. Different accounts use different lock keys and never block
+        each other. Returns True if the task is now EXECUTING (committed); False if
+        the account is busy or this task is not the queue head (caller leaves it
+        QUEUED for enqueue_next).
+        """
+        account_id = task.account_id
+        # Held until the transaction ends (commit/rollback below).
+        await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": account_id})
+
+        if await BaseTask._other_executing(db, account_id, task.id):
+            await db.rollback()  # release the lock; nothing was written
+            return False
+
+        head = (
+            await db.execute(
+                select(Task.id)
+                .where(Task.account_id == account_id, Task.status == TaskStatus.QUEUED)
+                .order_by(Task.priority.desc(), Task.created_at, Task.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if head is not None and head != task.id:
+            await db.rollback()
+            return False
+
+        task.status = TaskStatus.EXECUTING
+        task.started_at = _now()
+        await db.commit()  # releases the advisory lock
+        return True
+
+    @staticmethod
     async def enqueue_next(account_id: int, db, redis) -> None:
         """Enqueue the next queued task for an account, honouring FIFO (one executing
         task at a time). Uses the worker's ARQ redis pool and app.core.config."""
@@ -108,7 +146,7 @@ class BaseTask:
             await db.execute(
                 select(Task)
                 .where(Task.account_id == account_id, Task.status == TaskStatus.QUEUED)
-                .order_by(Task.priority.desc(), Task.created_at)
+                .order_by(Task.priority.desc(), Task.created_at, Task.id)
                 .limit(1)
             )
         ).scalar_one_or_none()
@@ -160,13 +198,13 @@ async def run_task(ctx, task_id: int, action_builder, post_process=None) -> dict
 
         account = prep["account"]
 
-        # Per-account FIFO: only one executing task at a time (FR-021).
-        if await BaseTask._other_executing(db, account.id, task.id):
+        # Strict per-account FIFO (FR-021): claim under a per-account advisory lock
+        # so two tasks for the SAME account can never both execute, no matter how
+        # many workers dispatch concurrently. If not claimed (account busy or this
+        # task is not the head of its queue), leave it QUEUED — enqueue_next picks
+        # the head when the running task finishes.
+        if not await BaseTask._claim_for_execution(db, task):
             return {"queued": True, "reason": "fifo_account_busy"}
-
-        task.status = TaskStatus.EXECUTING
-        task.started_at = _now()
-        await db.commit()
 
         try:
             result = await StatelessManager().execute(

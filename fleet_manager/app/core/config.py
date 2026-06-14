@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     N8N_SYSTEM_WEBHOOK_URL: str = Field(default="")
     GEOIP_CITY_DB_PATH: str = Field(default="")
     GEOIP_ASN_DB_PATH: str = Field(default="")
+    # FR-145: path to the hot-reloadable warmup/limits config. Empty → the default
+    # location config/safety.yaml under the project root.
+    SAFETY_CONFIG_PATH: str = Field(default="")
     POSTGRES_USER: str = Field(default="fleet_user")
     POSTGRES_PASSWORD: str = Field(default="fleet_password")
     POSTGRES_DB: str = Field(default="fleet_db")
