@@ -60,12 +60,30 @@ Warmedness is a function of **time** and **tier**:
 4. Each tier permits a set of actions. The gateway enforces this: an action is accepted
    only if it is in the current tier's allowed list — e.g. a `reactions` account cannot
    `send_message` until `ready` (day 5+), and a `fresh` account cannot even `react` yet.
-   `resolve_username` is exempt (an infra lookup, not a behavioural risk).
+   The **read actions** (`resolve_username`, `get_chat_info`, `get_chat_history`) are
+   exempt (read-only lookups, not behavioural risk).
 
 Rejection looks like `409` with `detail: "Account not warmed for 'send_message' (use_case=reactions, warmup_tier=fresh). Allowed now: [...]"`.
 
 The schedule and the daily **rate limits** live in `config/safety.yaml` and are
 **hot-reloadable** without a restart (see *Admin*).
+
+#### Warmup driver (what actually advances an account)
+
+The warmup tiers are driven by a background cron, **`warmup_tick`**, that runs in the ARQ
+worker (daily at 03:00 UTC, and once on worker startup — idempotent). On each tick, for
+every `warmup` account it:
+
+1. advances `warmup_day` to the real elapsed days since warmup started (`created_at`);
+2. promotes the tier when the cumulative day budget is met, firing a
+   `warmup_transition` webhook (or `warmup_complete` + flipping `status → active` at
+   `ready`);
+3. enqueues **one `warmup_action` per account per day** (the first action of the current
+   tier's schedule; deduped in Redis by `warmup:done:{account_id}:{warmup_day}`). The
+   `warmup_action` worker performs a lightweight, non-outbound client touch.
+
+No request is needed to start warming — onboarding an account (created in `status=warmup`)
+is enough; the next tick picks it up.
 
 ---
 
@@ -86,7 +104,7 @@ Request:
   "priority": 5
 }
 ```
-`action` ∈ `send_message | join_group | react | resolve_username | invite_to_group`.
+`action` ∈ `send_message | join_group | react | resolve_username | invite_to_group | get_chat_info | get_chat_history`.
 `priority` 1–10 (higher first). Per-action `payload`:
 
 | action | payload fields |
@@ -96,8 +114,24 @@ Request:
 | `react` | `peer_id:int`, `message_id:int`, `reaction:str="👍"` |
 | `resolve_username` | `username:str` |
 | `invite_to_group` | `group_username:str`, `user_peer_id:int` |
+| `get_chat_info` | `username?:str` \| `peer_id?:int` (exactly one), `with_pinned:bool=true` |
+| `get_chat_history` | `username?:str` \| `peer_id?:int`, `limit:int(1..50)=30`, `min_date?:ISO`, `min_id?:int`, `offset_id?:int` |
 
 Response: `{ "task_id": "<uuid>", "status": "queued", "account_id": 1 }`.
+
+#### Read actions (research-agent enrichment)
+
+`resolve_username`, `get_chat_info` and `get_chat_history` are **read-only** lookups on
+**public** Telegram entities (no behavioural footprint). They are **exempt from the
+warmup gate** but consume a per-account daily **read budget** (`config/safety.yaml →
+read_limits`: `get_chat_info` 200 · `get_chat_history` 80 · `resolve_username` 100); an
+over-budget read is **deferred**, not run. `get_chat_info` results are cached in Redis
+(`chatinfo:<username>`, ~7 days). `resolve_username` returns the peer plus enrichment
+(`type`, `title`, `is_verified`, `is_scam`); on a channel/group it falls back to
+`get_chat`. The result objects (`get_chat_info`: profile + `members_count` + pinned +
+extracted urls/emails/phones; `get_chat_history`: `posts[]` with per-post contact
+extraction) arrive in the `task_complete` webhook. See
+`docs/research-agent-actions.md` §3–§4.
 
 Errors: `422` invalid action · `404` account not found · `409` account banned/sleeping ·
 `409` geo mismatch (account set to `sleeping` + `geo_reject` webhook) · `409` warmup gate.

@@ -151,6 +151,47 @@ class WarmupPipeline:
 
         return False
 
+    async def enqueue_daily_warmup_action(self, account, db, redis) -> bool:
+        """Enqueue exactly one warmup action for `account` for its current warmup_day.
+
+        Deduped via a Redis key keyed by (account, warmup_day) so repeated ticks on the
+        same day are idempotent. Returns True when an action was newly enqueued. The
+        action picked is the first of the current tier's allowed actions (data-model §9);
+        the worker performs a lightweight, non-outbound client touch.
+        """
+        import uuid
+
+        from app.core.config import get_settings
+        from app.core.constants import AccountStatus, TaskStatus, WarmupTier
+        from app.db.models import Task
+
+        if redis is None:
+            return False
+        if account.status != AccountStatus.WARMUP or account.warmup_tier == WarmupTier.READY:
+            return False
+
+        key = f"warmup:done:{account.id}:{account.warmup_day}"
+        if await redis.get(key):
+            return False
+
+        allowed = self.get_allowed_actions(account)
+        action_name = allowed[0] if allowed else "profile_setup"
+        task = Task(
+            external_id=str(uuid.uuid4()),
+            account_id=account.id,
+            task_type="warmup_action",
+            payload={"action": action_name},
+            status=TaskStatus.QUEUED,
+            webhook_url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
+            priority=3,
+        )
+        db.add(task)
+        await db.commit()
+        await db.refresh(task)
+        await redis.enqueue_job("warmup_action", task_id=task.id)
+        await redis.setex(key, 172_800, "1")  # 2-day TTL; comfortably covers one warmup day
+        return True
+
     async def schedule_cross_message(self, source_id: int, target_id: int, db) -> None:
         from app.db.models import WarmupCrossPair
 
@@ -176,3 +217,55 @@ class WarmupPipeline:
         )
         db.add(task)
         await db.commit()
+
+
+async def run_warmup_tick(session_maker, redis, now=None) -> dict:
+    """Drive every warming account forward by one tick (Phase 7 / US6).
+
+    This is the loop that actually RUNS warmup (wired as the ARQ `warmup_tick` cron).
+    For each `warmup` account it: (1) advances `warmup_day` to the real elapsed days
+    since warmup started (created_at — an account is created at onboarding in `warmup`),
+    (2) promotes the tier when the cumulative day budget is met (firing the
+    warmup_transition/complete webhook, flipping to `active` at `ready`), and (3)
+    enqueues exactly one warmup action per account per day (deduped in Redis).
+
+    Idempotent: safe to run on every cron firing and on worker restart.
+    """
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from app.core.constants import AccountStatus
+    from app.db.models import Account
+    from app.services.webhook_sender import WebhookSender
+
+    now = now or datetime.now(timezone.utc)
+    result: dict = {"advanced": [], "enqueued": []}
+    pipeline = WarmupPipeline()
+    sender = WebhookSender()
+
+    async with session_maker() as db:
+        accounts = (
+            await db.execute(
+                select(Account).where(Account.status == AccountStatus.WARMUP)
+            )
+        ).scalars().all()
+
+        for account in accounts:
+            started = account.created_at
+            if started is not None:
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                elapsed = (now - started).days
+                if elapsed > account.warmup_day:
+                    account.warmup_day = elapsed
+                    await db.commit()
+
+            new_tier = await pipeline.advance_tier_if_due(account, db, sender)
+            if new_tier:
+                result["advanced"].append((account.id, new_tier))
+
+            if await pipeline.enqueue_daily_warmup_action(account, db, redis):
+                result["enqueued"].append(account.id)
+
+    return result

@@ -55,6 +55,20 @@ async def deferred_scheduler_tick(ctx):
         await reenqueue_due_deferred(db, redis=ctx.get("redis"))
 
 
+async def warmup_tick(ctx):
+    """Cron job (daily): drive warming accounts forward — advance warmup_day, promote
+    tiers when due, and enqueue one warmup action per account per day (US6)."""
+    from app.services.warmup import run_warmup_tick
+
+    summary = await run_warmup_tick(ctx["session_maker"], ctx.get("redis"))
+    if summary["advanced"] or summary["enqueued"]:
+        logger.info(
+            "warmup_tick advanced=%s enqueued=%s",
+            summary["advanced"],
+            summary["enqueued"],
+        )
+
+
 class WorkerSettings:
     max_jobs = 10
     job_timeout = 300
@@ -65,4 +79,7 @@ class WorkerSettings:
     functions = FUNCTIONS
     cron_jobs = [
         cron(deferred_scheduler_tick, second={0, 30}, run_at_startup=False),
+        # Daily warmup driver at 03:00 UTC; also runs once on worker startup so a freshly
+        # deployed fleet begins warming its accounts immediately (idempotent / deduped).
+        cron(warmup_tick, hour={3}, minute={0}, second={0}, run_at_startup=True),
     ]
