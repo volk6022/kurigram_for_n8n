@@ -24,6 +24,10 @@ Python 3.11+ (asyncio throughout): Follow standard conventions
 
 ## Recent Changes
 
+- 003-safety-humanization-modernization: time-scale Clock (virtual 24h = real 30min at
+  TIME_SCALE=48), ported micro-humanizer + typo injection, weekly schedule/presence,
+  mature/Premium cap profiles + api_id/subnet aggregate budgets, enforced datacenter-ASN
+  & anti-ring gates, atomic Lua rate-limit, FloodWait 300s+escalation, unified RetryPolicy.
 - 001-fleet-orchestrator: Added Python 3.11+ (asyncio throughout)
 
 <!-- MANUAL ADDITIONS START -->

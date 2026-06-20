@@ -94,22 +94,21 @@ class WarmupPipeline:
     ) -> Optional[int]:
         from sqlalchemy import select
         from app.db.models import WarmupCrossPair
+        from app.core.clock import get_clock
 
-        since = datetime.utcnow() - timedelta(days=7)
-
+        # Enforce the 48h per-pair cooldown (FR-311) by the Clock-written cooldown_until
+        # (virtual time), NOT a wall-clock created_at window — so the cooldown actually
+        # compresses under TIME_SCALE in the accelerated harness. A pair is "on cooldown"
+        # while its cooldown_until is still in the (virtual) future.
+        now = get_clock().now()
         stmt = select(WarmupCrossPair).where(
             WarmupCrossPair.source_account_id == source_account_id,
-            WarmupCrossPair.created_at >= since,
+            WarmupCrossPair.cooldown_until > now,
         )
         result = await db.execute(stmt)
         pairs = result.scalars().all()
 
         used_targets = {p.target_account_id for p in pairs}
-
-        recent_targets = set()
-        for pair in pairs:
-            if pair.target_account_id in target_pool:
-                recent_targets.add(pair.target_account_id)
 
         available = [
             t for t in target_pool if t not in used_targets and t != source_account_id
@@ -194,8 +193,11 @@ class WarmupPipeline:
 
     async def schedule_cross_message(self, source_id: int, target_id: int, db) -> None:
         from app.db.models import WarmupCrossPair
+        from app.core.clock import get_clock
 
-        cooldown = datetime.utcnow() + timedelta(days=2)
+        # 48h pair cooldown stamped in virtual time (FR-311) so it compresses under
+        # TIME_SCALE and is honoured by select_cross_pair's cooldown_until filter.
+        cooldown = get_clock().now() + timedelta(days=2)
 
         pair = WarmupCrossPair(
             source_account_id=source_id,

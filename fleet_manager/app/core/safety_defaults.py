@@ -61,6 +61,30 @@ RATE_LIMITS = {
     "inviting":    {"reactions_per_day": 30, "messages_per_day": 10, "joins_per_day": 3, "invites_per_day": 20, "resolves_per_day": 100},
 }
 
+# Cap PROFILES (feature 003, FR-340). `conservative` == the RATE_LIMITS above
+# (current defaults, unchanged). `mature` lifts the over-throttled reaction/join axes
+# toward the KB norm bands (reactions 150-250/d, joins 20-40/d) for aged, clean-CQS
+# accounts — recovering the 5-10x under-use the limits audit flagged (defect #4).
+RATE_LIMIT_PROFILES = {
+    "conservative": RATE_LIMITS,
+    "mature": {
+        "reactions":   {"reactions_per_day": 200, "messages_per_day": 0,  "joins_per_day": 0,  "invites_per_day": 0,  "resolves_per_day": 150},
+        "join_groups": {"reactions_per_day": 200, "messages_per_day": 0,  "joins_per_day": 30, "invites_per_day": 0,  "resolves_per_day": 150},
+        "cold_dm":     {"reactions_per_day": 150, "messages_per_day": 30, "joins_per_day": 0,  "invites_per_day": 0,  "resolves_per_day": 150},
+        "inviting":    {"reactions_per_day": 150, "messages_per_day": 15, "joins_per_day": 20, "invites_per_day": 40, "resolves_per_day": 150},
+    },
+}
+
+# Per-action KB ceilings (function-limits-cross-repo §3). An `is_premium` account
+# doubles its profile caps (FR-341) but never exceeds the premium ceiling here.
+PREMIUM_CEILINGS = {
+    "messages_per_day": 100,   # DM to non-contacts
+    "invites_per_day": 70,
+    "joins_per_day": 200,
+    "reactions_per_day": 1000,
+    "resolves_per_day": 200,   # resolveUsername, 2y+ account
+}
+
 # Per-account daily caps for READ-only research actions (docs/research-agent-actions.md
 # §4.1). Reads are warmup-exempt (no behavioural footprint) but still budgeted so a
 # bursty enrichment/monitoring run can never flood the fleet. get_chat_history is the

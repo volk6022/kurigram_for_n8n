@@ -48,6 +48,8 @@ def _defaults() -> dict:
         "warmup_schedules": copy.deepcopy(safety_defaults.WARMUP_SCHEDULES),
         "rate_limits": copy.deepcopy(safety_defaults.RATE_LIMITS),
         "read_limits": copy.deepcopy(safety_defaults.READ_LIMITS),
+        "rate_limit_profiles": copy.deepcopy(safety_defaults.RATE_LIMIT_PROFILES),
+        "premium_ceilings": copy.deepcopy(safety_defaults.PREMIUM_CEILINGS),
     }
 
 
@@ -70,6 +72,10 @@ def _load_from_disk() -> tuple[dict, str]:
         cfg["rate_limits"] = data["rate_limits"]
     if isinstance(data.get("read_limits"), dict) and data["read_limits"]:
         cfg["read_limits"] = data["read_limits"]
+    if isinstance(data.get("rate_limit_profiles"), dict) and data["rate_limit_profiles"]:
+        cfg["rate_limit_profiles"] = data["rate_limit_profiles"]
+    if isinstance(data.get("premium_ceilings"), dict) and data["premium_ceilings"]:
+        cfg["premium_ceilings"] = data["premium_ceilings"]
     return cfg, str(path)
 
 
@@ -106,6 +112,23 @@ def rate_limit_for(use_case: str) -> dict:
 def get_read_limits() -> dict:
     """Per-account daily caps for read-only research actions (§4.1)."""
     return _ensure_loaded()["read_limits"]
+
+
+def get_rate_limit_profiles() -> dict:
+    """Named cap profiles (`conservative`/`mature`) — feature 003, FR-340."""
+    return _ensure_loaded()["rate_limit_profiles"]
+
+
+def rate_limit_for_profile(profile: str, use_case: str) -> dict:
+    """Per-use-case caps for a profile, falling back to `conservative` then {}."""
+    profiles = _ensure_loaded()["rate_limit_profiles"]
+    table = profiles.get(profile) or profiles.get("conservative") or {}
+    return table.get(use_case, {})
+
+
+def get_premium_ceilings() -> dict:
+    """Per-action KB ceilings clamping the is_premium ×2 multiplier (FR-341)."""
+    return _ensure_loaded()["premium_ceilings"]
 
 
 def read_limit_for(action: str) -> Optional[int]:

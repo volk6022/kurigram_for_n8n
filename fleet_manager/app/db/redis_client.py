@@ -32,14 +32,37 @@ async def peer_cache_set(
     await redis_client.setex(key, ttl, str(peer_id))
 
 
+# Atomic INCR + first-write EXPIRE in one round-trip (feature 003, FR-350). The old
+# two-step (INCR then conditional EXPIRE) had a crash window: a process death between
+# the two left an eternal, TTL-less counter that wedged an account over-cap forever,
+# and it raced under concurrent workers. The Lua script makes both one atomic step.
+_RATE_LIMIT_LUA = """
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return c
+"""
+
+
 async def rate_limit_increment(
-    redis_client: redis.Redis, key: str, ttl: int = 86400
+    redis_client: redis.Redis, key: str, ttl: int = 86400, clock=None
 ) -> int:
+    """Atomically increment ``rate:{key}`` and set its TTL on first write.
+
+    A counter can NEVER exist without an expiry. When a ``clock`` is supplied the TTL
+    is compressed by ``TIME_SCALE`` so a 24 h virtual budget resets in ~30 real min at
+    48× (FR-301).
+    """
     full_key = f"rate:{key}"
-    count = await redis_client.incr(full_key)
-    if count == 1:
-        await redis_client.expire(full_key, ttl)
-    return count
+    effective_ttl = clock.scaled_ttl(ttl) if clock is not None else ttl
+    return int(await redis_client.eval(_RATE_LIMIT_LUA, 1, full_key, effective_ttl))
+
+
+async def rate_limit_peek(redis_client: redis.Redis, key: str) -> int:
+    """Current value of ``rate:{key}`` without mutating it (0 if unset)."""
+    raw = await redis_client.get(f"rate:{key}")
+    return int(raw) if raw else 0
 
 
 async def chat_info_cache_get(

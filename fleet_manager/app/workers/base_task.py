@@ -13,11 +13,13 @@ from typing import Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
+from app.core.clock import get_clock
 from app.core.config import get_settings
 from app.core.constants import AccountStatus, TaskStatus
+from app.core import floodwait as fw
 from app.db.models import Account, Task
 from app.services import geo_match, working_hours
-from app.services.geo_match import RiskLevel
+from app.services.geo_match import RiskLevel, is_datacenter_asn
 from app.services.stateless_manager import StatelessManager
 from app.services.webhook_sender import WebhookSender
 from app.workers import _tg_errors as tg
@@ -26,14 +28,21 @@ logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    # Feature 003: read through the time-scale Clock so flood/working-hours/defer math
+    # compresses under TIME_SCALE. At TIME_SCALE=1 this is exactly datetime.now(utc).
+    return get_clock().now()
 
 
 class BaseTask:
     @staticmethod
-    async def prepare(ctx, account_id: int, db) -> Optional[dict]:
+    async def prepare(ctx, account_id: int, db, account_facing: bool = True) -> Optional[dict]:
         """Account-runnability gate. Returns {"account": account} if the account may
-        run a task right now, else None (banned/sleeping/geo-critical/flood/off-hours).
+        run a task right now, else None (banned/sleeping/geo-critical/asn-block/flood/
+        off-hours).
+
+        `account_facing` is True for behavioural actions (send/join/react/invite) and
+        False for warmup-exempt public reads; the datacenter-ASN block-list (FR-310)
+        gates only account-facing actions.
         """
         account = (
             await db.execute(
@@ -61,6 +70,28 @@ class BaseTask:
                 delivery_id=0,
                 url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
                 payload={"event": "geo_reject", "account_id": account_id},
+            )
+            return None
+
+        # Datacenter-ASN block-list gate (FR-310). Previously declared (GeoMatch rated
+        # datacenter ASNs HIGH) but never enforced at dispatch — the audit's worst
+        # defect class. Account-facing actions on a datacenter ASN are rejected and the
+        # account is put to sleep; warmup-exempt reads are unaffected.
+        if (
+            account_facing
+            and account.proxy is not None
+            and is_datacenter_asn(account.proxy.asn)
+        ):
+            account.status = AccountStatus.SLEEPING
+            await db.commit()
+            await WebhookSender().send(
+                delivery_id=0,
+                url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
+                payload={
+                    "event": "asn_block",
+                    "account_id": account_id,
+                    "asn": account.proxy.asn,
+                },
             )
             return None
 
@@ -204,7 +235,9 @@ async def run_task(
         if task.status != TaskStatus.QUEUED:
             return {"error": "task_not_queued", "status": str(task.status)}
 
-        prep = await BaseTask.prepare(ctx, task.account_id, db)
+        prep = await BaseTask.prepare(
+            ctx, task.account_id, db, account_facing=read_action is None
+        )
         if prep is None:
             # Re-load account to decide defer vs leave-queued.
             account = (
@@ -259,7 +292,22 @@ async def run_task(
             return result or {}
 
         except tg.FloodWait as e:
-            secs = tg.flood_seconds(e)
+            base_secs = tg.flood_seconds(e)
+            # Adaptive escalation (FR-351): repeated FloodWaits for this account inside
+            # the escalation window multiply the wait. The window counter uses the
+            # Clock-scaled TTL so it expires correctly under acceleration too.
+            prior = 0
+            if redis is not None:
+                from app.db import redis_client as rc
+
+                count = await rc.rate_limit_increment(
+                    redis,
+                    f"flood:{account.id}",
+                    ttl=fw.ESCALATION_WINDOW_SECONDS,
+                    clock=get_clock(),
+                )
+                prior = max(0, count - 1)
+            secs = fw.escalated_wait(base_secs, prior)
             until = _now() + timedelta(seconds=secs)
             account.status = AccountStatus.FLOOD
             account.flood_until = until
