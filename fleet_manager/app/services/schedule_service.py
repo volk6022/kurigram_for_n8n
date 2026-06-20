@@ -1,13 +1,21 @@
 """Weekly schedule, presence, and DM-override (feature 003, FR-320-323).
 
 Ported from soverein ``schedule_service.py`` (values in data-model.md §3): per-account
-working hours (default 09:00-21:00 local at 15-min granularity), 1 mandatory rest day
-plus a second at ~30% probability, weekly regeneration, a 20-minute active override
-after an inbound DM, and online/offline presence tied to the window.
+working hours (09:00-21:00 default, honouring an account's own ``work_start``/
+``work_end`` when set), 1 mandatory rest day plus a second at ~30% probability, weekly
+regeneration, a 20-minute active override after an inbound DM, and online/offline
+presence tied to the window.
 
-All time reads go through the injected :class:`Clock`, and the schedule cache is
-bounded (TTL + size) so a long-running 300-session process never grows unbounded
-(FR-352).
+**Stateless without a DB (US4 follow-up "заглушка"):** the per-account schedule is a
+deterministic function of ``(account.id, virtual week)`` — :meth:`deterministic_schedule`
+seeds a local RNG, so every stateless worker derives the *same* schedule for an account
+with no persistence and no migration. The in-process bounded cache is only an
+optimisation; regeneration anywhere yields an identical result. ``get_schedule_service``
+exposes the process-wide stub store that :class:`WorkingHoursGuard` consults.
+
+All time reads go through the injected :class:`Clock`; the cache is bounded (size + a
+weekly regeneration boundary) so a long-running 300-session process never grows
+unbounded (FR-352).
 """
 from __future__ import annotations
 
@@ -16,8 +24,12 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from app.core.clock import Clock
+from app.core.clock import Clock, get_clock
 from app.core.humanizer_config import ScheduleConfig
+
+# Anchor for the virtual-week index (any fixed Monday-aligned UTC instant works).
+_EPOCH = datetime(2020, 1, 6, tzinfo=timezone.utc)  # a Monday
+_WEEK_SECONDS = 7 * 86400
 
 
 @dataclass
@@ -28,6 +40,7 @@ class WeeklySchedule:
     end_minute: int
     rest_days: set[int]              # weekday ints (0=Mon .. 6=Sun)
     generated_at: datetime
+    week_index: int = 0
     dm_override_until: datetime | None = field(default=None)
 
     @property
@@ -44,6 +57,19 @@ def _proxy_tz_offset(account) -> int:
     return getattr(proxy, "tz_offset", 0) or 0
 
 
+def _account_window(account):
+    """Return (work_start, work_end) if the account pins them, else (None, None)."""
+    ws = getattr(account, "work_start", None)
+    we = getattr(account, "work_end", None)
+    return ws, we
+
+
+def _is_disabled(ws, we) -> bool:
+    """A full-day window (0..24) means 'always on, no rest days' — the convention used
+    by test accounts (factory sets work_start=0/work_end=24) to stay time-independent."""
+    return ws is not None and we is not None and ws <= 0 and we >= 24
+
+
 class ScheduleService:
     MAX_CACHE = 500  # bounded LRU of per-account schedules (FR-352)
 
@@ -52,47 +78,85 @@ class ScheduleService:
         self.clock = clock or Clock()
         self._schedules: "OrderedDict[int, WeeklySchedule]" = OrderedDict()
 
-    # ---- generation --------------------------------------------------------------
-    def generate_weekly(self, account) -> WeeklySchedule:
-        cfg = self.cfg
-        start_hour = random.randint(cfg.work_start_min_h, cfg.work_start_max_h)
-        end_hour = random.randint(cfg.work_end_min_h, cfg.work_end_max_h)
-        rest_days = {random.randint(0, 6)}
-        if random.random() < cfg.second_rest_day_prob:
-            candidates = [d for d in range(7) if d not in rest_days]
-            rest_days.add(random.choice(candidates))
+    # ---- week index --------------------------------------------------------------
+    def _week_index(self, now: datetime) -> int:
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        return int((now - _EPOCH).total_seconds() // _WEEK_SECONDS)
 
-        sched = WeeklySchedule(
-            start_hour=start_hour,
-            start_minute=random.choice(cfg.minute_granularity),
-            end_hour=end_hour,
-            end_minute=random.choice(cfg.minute_granularity),
-            rest_days=rest_days,
-            generated_at=self.clock.now(),
+    # ---- generation --------------------------------------------------------------
+    def _generate(self, rng, account, now: datetime) -> WeeklySchedule:
+        """Build a schedule using ``rng`` (the global ``random`` module for the
+        non-deterministic API, or a seeded ``random.Random`` for the stateless store)."""
+        cfg = self.cfg
+        ws, we = _account_window(account)
+
+        if _is_disabled(ws, we):
+            return WeeklySchedule(
+                start_hour=0, start_minute=0, end_hour=24, end_minute=0,
+                rest_days=set(), generated_at=now, week_index=self._week_index(now),
+            )
+
+        start_hour = ws if ws is not None else rng.randint(cfg.work_start_min_h, cfg.work_start_max_h)
+        end_hour = we if we is not None else rng.randint(cfg.work_end_min_h, cfg.work_end_max_h)
+        start_minute = 0 if ws is not None else rng.choice(cfg.minute_granularity)
+        end_minute = 0 if we is not None else rng.choice(cfg.minute_granularity)
+
+        rest_days = {rng.randint(0, 6)}
+        if rng.random() < cfg.second_rest_day_prob:
+            candidates = [d for d in range(7) if d not in rest_days]
+            rest_days.add(rng.choice(candidates))
+
+        return WeeklySchedule(
+            start_hour=start_hour, start_minute=start_minute,
+            end_hour=end_hour, end_minute=end_minute,
+            rest_days=rest_days, generated_at=now, week_index=self._week_index(now),
         )
+
+    def generate_weekly(self, account) -> WeeklySchedule:
+        """Random (non-deterministic) generation — the standalone API."""
+        sched = self._generate(random, account, self.clock.now())
+        self._store(account, sched)
+        return sched
+
+    def deterministic_schedule(self, account, now: datetime | None = None) -> WeeklySchedule:
+        """Stateless, reproducible schedule seeded by (account.id, virtual week).
+
+        Any worker, any process, any restart derives the identical schedule for an
+        account within a given week — no DB needed.
+        """
+        now = now or self.clock.now()
+        week = self._week_index(now)
+        seed = (int(getattr(account, "id", 0)) * 1_000_003 + week) & 0x7FFFFFFF
+        sched = self._generate(random.Random(seed), account, now)
         self._store(account, sched)
         return sched
 
     def _store(self, account, sched: WeeklySchedule) -> None:
-        self._schedules[account.id] = sched
-        self._schedules.move_to_end(account.id)
+        key = getattr(account, "id", None)
+        if key is None:
+            return
+        self._schedules[key] = sched
+        self._schedules.move_to_end(key)
         while len(self._schedules) > self.MAX_CACHE:
             self._schedules.popitem(last=False)  # evict oldest (LRU)
 
     def _get(self, account) -> WeeklySchedule:
-        """Return the cached schedule, regenerating if absent or stale (>1 week)."""
-        sched = self._schedules.get(account.id)
+        """Cached schedule for the current virtual week, regenerating on a new week or
+        when absent. Deterministic for id-bearing accounts; random for id-less mocks."""
         now = self.clock.now()
-        if sched is None:
-            return self.generate_weekly(account)
-        age = (now - sched.generated_at).total_seconds()
-        if age >= self.cfg.regenerate_every_days * 86400:
-            preserved = sched.dm_override_until
-            sched = self.generate_weekly(account)
+        week = self._week_index(now)
+        key = getattr(account, "id", None)
+        sched = self._schedules.get(key) if key is not None else None
+        if sched is not None and sched.week_index == week:
+            self._schedules.move_to_end(key)
+            return sched
+        if key is not None:
+            preserved = sched.dm_override_until if sched is not None else None
+            sched = self.deterministic_schedule(account, now)
             sched.dm_override_until = preserved
             return sched
-        self._schedules.move_to_end(account.id)
-        return sched
+        return self.generate_weekly(account)
 
     # ---- queries -----------------------------------------------------------------
     def _local(self, account, now: datetime | None) -> datetime:
@@ -103,6 +167,8 @@ class ScheduleService:
 
     def should_be_active(self, account, now: datetime | None = None) -> bool:
         now = now or self.clock.now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         sched = self._get(account)
         if sched.dm_override_until is not None and now < sched.dm_override_until:
             return True
@@ -115,22 +181,21 @@ class ScheduleService:
     def next_open(self, account, now: datetime | None = None) -> datetime | None:
         """Next instant (virtual UTC) the account becomes active, or None if active."""
         now = now or self.clock.now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         if self.should_be_active(account, now):
             return None
         sched = self._get(account)
-        # Step forward day by day to the next working day's window open.
+        if not sched.rest_days and sched.start_minutes == 0 and sched.end_minutes >= 24 * 60:
+            return None  # disabled schedule is never closed
+        local_now = self._local(account, now)
         for day_ahead in range(0, 8):
-            probe_local = self._local(account, now) + timedelta(days=day_ahead)
-            if probe_local.weekday() in sched.rest_days:
+            probe = local_now + timedelta(days=day_ahead)
+            if probe.weekday() in sched.rest_days:
                 continue
-            open_local = probe_local.replace(
+            open_local = probe.replace(
                 hour=sched.start_hour, minute=sched.start_minute, second=0, microsecond=0
             )
-            if day_ahead == 0 and open_local <= probe_local:
-                # window already passed today; try later days
-                if (probe_local.hour * 60 + probe_local.minute) >= sched.end_minutes:
-                    continue
-                open_local = probe_local  # currently before close but flagged inactive
             open_utc = open_local - timedelta(seconds=_proxy_tz_offset(account))
             if open_utc > now:
                 return open_utc
@@ -138,9 +203,30 @@ class ScheduleService:
 
     def open_dm_override(self, account, now: datetime | None = None) -> None:
         now = now or self.clock.now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         sched = self._get(account)
         sched.dm_override_until = now + timedelta(seconds=self.cfg.dm_override_window_s)
         self._store(account, sched)
 
     def presence(self, account, now: datetime | None = None) -> str:
         return "online" if self.should_be_active(account, now) else "offline"
+
+
+# --------------------------------------------------------------------------------------
+# Process-wide stub store (the "заглушка" replacing a DB schedule table).
+# --------------------------------------------------------------------------------------
+_schedule_service: ScheduleService | None = None
+
+
+def get_schedule_service() -> ScheduleService:
+    """The shared, deterministic schedule store consulted by WorkingHoursGuard.
+
+    Bound to the process Clock so it compresses under TIME_SCALE. Because schedules are
+    derived from (account.id, week), this in-process singleton is consistent with any
+    other worker that derives the same account's schedule — no shared DB required.
+    """
+    global _schedule_service
+    if _schedule_service is None:
+        _schedule_service = ScheduleService(ScheduleConfig(), get_clock())
+    return _schedule_service

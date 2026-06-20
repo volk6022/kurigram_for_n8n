@@ -22,7 +22,7 @@ red before the code.
 ## Sandbox test result
 
 ```
-62 passed, 2 skipped   (skips = kurigram-only FloodWait fallback asserts)
+68 passed, 2 skipped   (skips = kurigram-only FloodWait fallback asserts)
 ```
 
 The sandbox has **no Redis, no Postgres, and cannot build kurigram (pyaes wheel fails)**,
@@ -42,14 +42,20 @@ TIME_SCALE=48 pytest -m accelerated -q                 # the ~3.5h virtual-week 
 
 ## Deliberate scope boundary (honest)
 
-- **Worker-path weekly schedule persistence is NOT yet wired.** `ScheduleService`
-  (rest days / presence / DM-override) is complete and unit-tested and is consumed by
-  the harness; the stateless worker still gates off the existing flat `work_start/
-  work_end` window in `working_hours.py` (now Clock-aware via `base_task._now()`, so it
-  compresses under `TIME_SCALE`). Persisting a per-account `WeeklySchedule` to Postgres
-  (a new table + Alembic migration) so workers use the rich schedule is the one
-  remaining follow-up — it was left out here because the migration cannot be validated
-  in this sandbox (no Postgres) and an unverified schema change is riskier than the value.
+- **Worker-path weekly schedule is now wired via a deterministic stub store (no DB).**
+  `ScheduleService.deterministic_schedule` derives each account's weekly schedule (1-2
+  rest days, nightly window honouring `work_start`/`work_end`, DM-override, presence) as
+  a pure function of `(account.id, virtual week)`, so every stateless worker reaches the
+  same schedule with no table and no migration. `WorkingHoursGuard.check()` — which
+  `base_task.prepare()` already calls — delegates to the process-wide stub store
+  (`get_schedule_service()`) for id-bearing accounts and keeps the original flat-window
+  path for id-less mocks. Test/factory accounts (`work_start=0`/`work_end=24`) are
+  treated as "always on, no rest days", so existing integration tests stay
+  time-independent. Tests: `tests/unit/test_schedule_worker.py` (7).
+  *Trade-off vs a DB table:* the schedule is reproducible across workers/restarts within
+  a week by construction, but is not persisted — acceptable for the disposable-account
+  research harness; swap `deterministic_schedule` for a persisted `WeeklySchedule` table
+  later if cross-week audit history is ever needed.
 - TLS JA3/JA4 remains explicitly out of scope / backlog per the spec.
 
 ## Notes for review
