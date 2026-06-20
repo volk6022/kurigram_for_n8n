@@ -11,6 +11,8 @@ from app.workers.react import react
 from app.workers.resolve_username import resolve_username
 from app.workers.invite_to_group import invite_to_group
 from app.workers.warmup_action import warmup_action
+from app.workers.get_chat_info import get_chat_info
+from app.workers.get_chat_history import get_chat_history
 from app.workers.recovery import recover_orphaned_tasks, reenqueue_due_deferred
 
 logger = logging.getLogger(__name__)
@@ -22,6 +24,8 @@ FUNCTIONS = [
     resolve_username,
     invite_to_group,
     warmup_action,
+    get_chat_info,
+    get_chat_history,
 ]
 
 settings = get_settings()

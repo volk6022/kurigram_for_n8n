@@ -160,13 +160,36 @@ async def _webhook(url: Optional[str], payload: dict, task_id: int = 0) -> None:
     await WebhookSender().send(delivery_id=task_id, url=url, payload=payload)
 
 
-async def run_task(ctx, task_id: int, action_builder, post_process=None) -> dict:
+async def _read_budget_exceeded(redis, account_id: int, read_action: str) -> bool:
+    """Consume one unit of `read_action`'s per-account daily budget (§4.1).
+
+    Reads are warmup-exempt but still capped: an over-budget read is deferred, never
+    run. Returns True when this call pushed the account over the configured cap.
+    Missing redis or an unconfigured action => unlimited (False).
+    """
+    if redis is None:
+        return False
+    from app.core import safety_config
+    from app.db import redis_client as rc
+
+    cap = safety_config.get_read_limits().get(read_action)
+    if not cap:
+        return False
+    count = await rc.rate_limit_increment(redis, f"read:{read_action}:{account_id}")
+    return count > cap
+
+
+async def run_task(
+    ctx, task_id: int, action_builder, post_process=None, read_action: Optional[str] = None
+) -> dict:
     """The single execution path for every worker.
 
     `action_builder(payload)` returns an async callable `action(client)` that performs
     the kurigram call and returns the success-result dict. Optional
     `post_process(db, redis, account, payload, result)` runs in the same transaction
-    after a successful action (e.g. resolve_username persisting a peer).
+    after a successful action (e.g. resolve_username persisting a peer). `read_action`,
+    when set, charges a warmup-exempt read against that action's per-account daily
+    budget and defers the task instead of running it once the cap is hit (§4.1).
     """
     session_maker = ctx["session_maker"]
     redis = ctx.get("redis")
@@ -205,6 +228,19 @@ async def run_task(ctx, task_id: int, action_builder, post_process=None) -> dict
         # the head when the running task finishes.
         if not await BaseTask._claim_for_execution(db, task):
             return {"queued": True, "reason": "fifo_account_busy"}
+
+        # Read-budget gate (§4.1): warmup-exempt reads still consume a per-account
+        # daily budget; over the cap we defer rather than hit Telegram.
+        if read_action is not None and await _read_budget_exceeded(
+            redis, account.id, read_action
+        ):
+            until = _now() + timedelta(seconds=3600)
+            task.status = TaskStatus.DEFERRED
+            task.deferred_until = until
+            task.error_code = "READ_BUDGET_EXCEEDED"
+            await db.commit()
+            await BaseTask.enqueue_next(account.id, db, redis)
+            return {"rate_limited": True, "deferred_until": until.isoformat()}
 
         try:
             result = await StatelessManager().execute(

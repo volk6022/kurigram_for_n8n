@@ -42,6 +42,27 @@ async def rate_limit_increment(
     return count
 
 
+async def chat_info_cache_get(
+    redis_client: redis.Redis, username: str
+) -> Optional[dict]:
+    """Cached `get_chat_info` result (§4.5; bursty, re-runnable enrichment)."""
+    key = f"chatinfo:{username.lower()}"
+    raw = await redis_client.get(key)
+    if raw:
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+async def chat_info_cache_set(
+    redis_client: redis.Redis, username: str, info: dict, ttl: int = 604800
+) -> None:
+    key = f"chatinfo:{username.lower()}"
+    await redis_client.setex(key, ttl, json.dumps(info, default=str))
+
+
 async def proxy_health_set(
     redis_client: redis.Redis, proxy_id: int, is_healthy: bool, ttl: int = 3600
 ) -> None:

@@ -23,6 +23,20 @@ class TaskType(StrEnum):
     RESOLVE_USERNAME = "resolve_username"
     INVITE_TO_GROUP = "invite_to_group"
     WARMUP_ACTION = "warmup_action"
+    GET_CHAT_INFO = "get_chat_info"
+    GET_CHAT_HISTORY = "get_chat_history"
+
+
+# Read-only research lookups (docs/research-agent-actions.md §4.1): public-entity
+# reads with no behavioural footprint. They are EXEMPT from the warmup gate (like the
+# original lone resolve_username exemption) but still read-budget limited.
+READ_ACTIONS = frozenset(
+    {
+        TaskType.RESOLVE_USERNAME,
+        TaskType.GET_CHAT_INFO,
+        TaskType.GET_CHAT_HISTORY,
+    }
+)
 
 
 class UseCase(StrEnum):

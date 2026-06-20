@@ -22,6 +22,21 @@ BAN_ERRORS = tuple(
 )
 
 
+# Read-only lookups against a handle that doesn't exist or isn't publicly readable.
+# The research agent treats these as a clean "no data" (null), not a worker failure.
+NOT_FOUND_ERRORS = tuple(
+    cls
+    for cls in (
+        getattr(errors, "UsernameNotOccupied", None),
+        getattr(errors, "UsernameInvalid", None),
+        getattr(errors, "ChannelPrivate", None),
+        getattr(errors, "ChannelInvalid", None),
+        getattr(errors, "PeerIdInvalid", None),
+    )
+    if cls is not None
+)
+
+
 def flood_seconds(exc) -> int:
     """Seconds to wait for a FloodWait, defensively."""
     return int(getattr(exc, "value", None) or getattr(exc, "x", None) or 60)

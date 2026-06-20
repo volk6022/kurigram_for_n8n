@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, status
 
 from app.api import deps
-from app.core.constants import AccountStatus, TaskStatus
+from app.core.constants import AccountStatus, READ_ACTIONS, TaskStatus
 from app.db.models import Account, Task
 from app.services.geo_match import GeoMatchValidator, RiskLevel
 
@@ -37,11 +37,32 @@ class InviteToGroupPayload(BaseModel):
     user_peer_id: int
 
 
+class GetChatInfoPayload(BaseModel):
+    """Read-only public profile lookup (§3.2). Exactly one of username|peer_id."""
+    username: Optional[str] = None
+    peer_id: Optional[int] = None
+    with_pinned: bool = True
+
+
+class GetChatHistoryPayload(BaseModel):
+    """Read-only last-N public posts (§3.3). `limit` hard-capped at 50."""
+    username: Optional[str] = None
+    peer_id: Optional[int] = None
+    limit: int = Field(default=30, ge=1, le=50)
+    min_date: Optional[str] = None
+    min_id: Optional[int] = None
+    offset_id: Optional[int] = None
+
+
 class ActionRequest(BaseModel):
     account_id: int = Field(..., gt=0)
     action: str = Field(
         ...,
-        description="Action type: send_message, join_group, react, resolve_username, invite_to_group",
+        description=(
+            "Action type: send_message, join_group, react, resolve_username, "
+            "invite_to_group, get_chat_info, get_chat_history. The last three are "
+            "read-only research lookups (warmup-exempt, read-budget limited)."
+        ),
     )
     payload: dict = Field(..., description="Action-specific payload")
     webhook_url: str
@@ -68,6 +89,8 @@ async def create_action(
         "react",
         "resolve_username",
         "invite_to_group",
+        "get_chat_info",
+        "get_chat_history",
     ]:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -127,9 +150,10 @@ async def create_action(
     # Warmup gate (FR-110 / G4): an account may only perform actions its current
     # warmup tier permits — a `fresh` account cannot send cold messages until it
     # has warmed up to the tier that unlocks the action (see config/safety.yaml,
-    # hot-reloadable). resolve_username is an infra lookup, not a behavioural risk,
-    # so it is exempt.
-    if request.action != "resolve_username":
+    # hot-reloadable). READ_ACTIONS (resolve_username + the get_chat_* research
+    # lookups) are infra/read-only with no behavioural footprint, so they are exempt
+    # from the warmup gate (they remain read-budget limited at the worker — §4.1).
+    if request.action not in READ_ACTIONS:
         from app.services.warmup import WarmupPipeline
 
         allowed = WarmupPipeline().get_allowed_actions(account)

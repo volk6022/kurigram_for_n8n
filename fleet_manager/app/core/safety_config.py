@@ -47,6 +47,7 @@ def _defaults() -> dict:
     return {
         "warmup_schedules": copy.deepcopy(safety_defaults.WARMUP_SCHEDULES),
         "rate_limits": copy.deepcopy(safety_defaults.RATE_LIMITS),
+        "read_limits": copy.deepcopy(safety_defaults.READ_LIMITS),
     }
 
 
@@ -67,6 +68,8 @@ def _load_from_disk() -> tuple[dict, str]:
         cfg["warmup_schedules"] = data["warmup_schedules"]
     if isinstance(data.get("rate_limits"), dict) and data["rate_limits"]:
         cfg["rate_limits"] = data["rate_limits"]
+    if isinstance(data.get("read_limits"), dict) and data["read_limits"]:
+        cfg["read_limits"] = data["read_limits"]
     return cfg, str(path)
 
 
@@ -98,6 +101,15 @@ def get_rate_limits() -> dict:
 
 def rate_limit_for(use_case: str) -> dict:
     return _ensure_loaded()["rate_limits"].get(use_case, {})
+
+
+def get_read_limits() -> dict:
+    """Per-account daily caps for read-only research actions (§4.1)."""
+    return _ensure_loaded()["read_limits"]
+
+
+def read_limit_for(action: str) -> Optional[int]:
+    return _ensure_loaded()["read_limits"].get(action)
 
 
 def active_summary() -> dict:

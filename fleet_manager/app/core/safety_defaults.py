@@ -60,3 +60,14 @@ RATE_LIMITS = {
     "cold_dm":     {"reactions_per_day": 30, "messages_per_day": 20, "joins_per_day": 0, "invites_per_day": 0,  "resolves_per_day": 100},
     "inviting":    {"reactions_per_day": 30, "messages_per_day": 10, "joins_per_day": 3, "invites_per_day": 20, "resolves_per_day": 100},
 }
+
+# Per-account daily caps for READ-only research actions (docs/research-agent-actions.md
+# §4.1). Reads are warmup-exempt (no behavioural footprint) but still budgeted so a
+# bursty enrichment/monitoring run can never flood the fleet. get_chat_history is the
+# heaviest (a tail of posts) → smallest budget.
+READ_LIMITS = {
+    "resolve_username": 100,
+    "get_chat_info": 200,
+    "get_chat_history": 80,
+    "search_public_chat": 50,
+}

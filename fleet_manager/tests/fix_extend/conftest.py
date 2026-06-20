@@ -87,7 +87,55 @@ class _FakeClient:
 
     async def get_users(self, username):
         await self._maybe_raise()
-        return [SimpleNamespace(id=42, access_hash=99)]
+        # ctl['users'] lets a test simulate a non-user (channel) -> empty result.
+        if "users" in self.ctl:
+            return self.ctl["users"]
+        return [SimpleNamespace(id=42, access_hash=99, is_bot=False,
+                                first_name="Alice", last_name=None,
+                                is_verified=False, is_scam=False)]
+
+    async def get_chat(self, chat_id):
+        await self._maybe_raise()
+        if "chat" in self.ctl:
+            return self.ctl["chat"]
+        from pyrogram import enums
+        return SimpleNamespace(
+            id=self.ctl.get("chat_id", 93372553),
+            type=enums.ChatType.CHANNEL,
+            title="ACME",
+            username="acme",
+            description="About ACME. Reach us at hi@acme.ru or https://acme.ru tel +79991234567",
+            bio=None,
+            members_count=self.ctl.get("members_count", 5821),
+            is_verified=False,
+            is_scam=False,
+            linked_chat=SimpleNamespace(username="acme_chat"),
+            pinned_message=SimpleNamespace(text="Pinned: visit acme.ru/jobs", caption=None),
+        )
+
+    async def get_chat_members_count(self, chat_id):
+        await self._maybe_raise()
+        return self.ctl.get("members_count", 5821)
+
+    async def get_chat_history(self, chat_id, limit=0, offset_id=0, min_id=0):
+        await self._maybe_raise()
+        from datetime import datetime, timezone
+        from pyrogram import enums
+        posts = self.ctl.get("history")
+        if posts is None:
+            base = datetime(2026, 6, 14, tzinfo=timezone.utc)
+            posts = [
+                SimpleNamespace(id=412, date=base, text="Hiring CV engineer, mail jobs@acme.ru",
+                                caption=None, views=1503, forwards=2,
+                                media=enums.MessageMediaType.PHOTO),
+                SimpleNamespace(id=411, date=datetime(2026, 4, 2, tzinfo=timezone.utc),
+                                text="Old post https://acme.ru/news", caption=None,
+                                views=900, forwards=0, media=None),
+            ]
+        for m in posts:
+            if min_id and m.id <= min_id:
+                continue
+            yield m
 
     async def get_me(self):
         await self._maybe_raise()
@@ -121,6 +169,13 @@ class _FakeArqRedis:
 
     async def enqueue_job(self, func, **kwargs):
         self.jobs.append((func, kwargs))
+
+    async def incr(self, key):
+        self.kv[key] = int(self.kv.get(key, 0)) + 1
+        return self.kv[key]
+
+    async def expire(self, key, ttl):
+        return True
 
     async def set(self, key, value, *a, **k):
         self.kv[key] = value
