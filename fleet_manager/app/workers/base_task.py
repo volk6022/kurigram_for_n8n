@@ -1,0 +1,357 @@
+"""Worker task orchestration: account guards, per-account FIFO, and uniform
+Telegram error handling (FR-102/104/113).
+
+`run_task` is the single execution path shared by every worker. A worker only supplies
+an *action builder* `(payload) -> async (client) -> result`; all lifecycle concerns
+(prepare guards, FIFO, executing/complete/failed transitions, FloodWait/ban/PeerIdInvalid
+handling, webhooks, enqueue_next) live here so they cannot drift between workers.
+"""
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import selectinload
+
+from app.core.config import get_settings
+from app.core.constants import AccountStatus, TaskStatus
+from app.db.models import Account, Task
+from app.services import geo_match, working_hours
+from app.services.geo_match import RiskLevel
+from app.services.stateless_manager import StatelessManager
+from app.services.webhook_sender import WebhookSender
+from app.workers import _tg_errors as tg
+
+logger = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class BaseTask:
+    @staticmethod
+    async def prepare(ctx, account_id: int, db) -> Optional[dict]:
+        """Account-runnability gate. Returns {"account": account} if the account may
+        run a task right now, else None (banned/sleeping/geo-critical/flood/off-hours).
+        """
+        account = (
+            await db.execute(
+                select(Account).options(selectinload(Account.proxy)).where(
+                    Account.id == account_id
+                )
+            )
+        ).scalar_one_or_none()
+
+        if not account:
+            return None
+
+        if account.status in (AccountStatus.BANNED, AccountStatus.SLEEPING):
+            logger.info("account_%s_not_runnable status=%s", account_id, account.status)
+            return None
+
+        geo_result = geo_match.GeoMatchValidator().validate(
+            phone_country=account.phone_country,
+            proxy_country=account.proxy.country if account.proxy else "XX",
+        )
+        if geo_result.risk == RiskLevel.CRITICAL:
+            account.status = AccountStatus.SLEEPING
+            await db.commit()
+            await WebhookSender().send(
+                delivery_id=0,
+                url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
+                payload={"event": "geo_reject", "account_id": account_id},
+            )
+            return None
+
+        if account.flood_until and account.flood_until > _now():
+            return None
+
+        allowed, _ = working_hours.WorkingHoursGuard().check(account, _now())
+        if not allowed:
+            return None
+
+        return {"account": account}
+
+    @staticmethod
+    def compute_defer_until(account) -> Optional[datetime]:
+        """When an account is temporarily not runnable, when should the task retry?"""
+        if account.flood_until and account.flood_until > _now():
+            return account.flood_until
+        allowed, defer_until = working_hours.WorkingHoursGuard().check(account, _now())
+        if not allowed:
+            return defer_until
+        return None
+
+    @staticmethod
+    async def _other_executing(db, account_id: int, task_id: int) -> bool:
+        other = (
+            await db.execute(
+                select(Task.id).where(
+                    Task.account_id == account_id,
+                    Task.status == TaskStatus.EXECUTING,
+                    Task.id != task_id,
+                )
+            )
+        ).first()
+        return other is not None
+
+    @staticmethod
+    async def _claim_for_execution(db, task) -> bool:
+        """Atomically claim `task` for execution under a per-account advisory lock,
+        enforcing strict one-task-at-a-time FIFO (FR-021).
+
+        Two tasks for the SAME account can never both execute: the advisory lock
+        serializes every claim attempt for that account, so the "is anything else
+        executing? + am I the head of the queue?" check and the EXECUTING write are
+        one atomic step. Different accounts use different lock keys and never block
+        each other. Returns True if the task is now EXECUTING (committed); False if
+        the account is busy or this task is not the queue head (caller leaves it
+        QUEUED for enqueue_next).
+        """
+        account_id = task.account_id
+        # Held until the transaction ends (commit/rollback below).
+        await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": account_id})
+
+        if await BaseTask._other_executing(db, account_id, task.id):
+            await db.rollback()  # release the lock; nothing was written
+            return False
+
+        head = (
+            await db.execute(
+                select(Task.id)
+                .where(Task.account_id == account_id, Task.status == TaskStatus.QUEUED)
+                .order_by(Task.priority.desc(), Task.created_at, Task.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if head is not None and head != task.id:
+            await db.rollback()
+            return False
+
+        task.status = TaskStatus.EXECUTING
+        task.started_at = _now()
+        await db.commit()  # releases the advisory lock
+        return True
+
+    @staticmethod
+    async def enqueue_next(account_id: int, db, redis) -> None:
+        """Enqueue the next queued task for an account, honouring FIFO (one executing
+        task at a time). Uses the worker's ARQ redis pool and app.core.config."""
+        if redis is None:
+            return
+        if await BaseTask._other_executing(db, account_id, task_id=-1):
+            return
+        next_task = (
+            await db.execute(
+                select(Task)
+                .where(Task.account_id == account_id, Task.status == TaskStatus.QUEUED)
+                .order_by(Task.priority.desc(), Task.created_at, Task.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if next_task:
+            await redis.enqueue_job(next_task.task_type, task_id=next_task.id)
+
+
+async def _webhook(url: Optional[str], payload: dict, task_id: int = 0) -> None:
+    if not url:
+        return
+    await WebhookSender().send(delivery_id=task_id, url=url, payload=payload)
+
+
+async def _read_budget_exceeded(redis, account_id: int, read_action: str) -> bool:
+    """Consume one unit of `read_action`'s per-account daily budget (§4.1).
+
+    Reads are warmup-exempt but still capped: an over-budget read is deferred, never
+    run. Returns True when this call pushed the account over the configured cap.
+    Missing redis or an unconfigured action => unlimited (False).
+    """
+    if redis is None:
+        return False
+    from app.core import safety_config
+    from app.db import redis_client as rc
+
+    cap = safety_config.get_read_limits().get(read_action)
+    if not cap:
+        return False
+    count = await rc.rate_limit_increment(redis, f"read:{read_action}:{account_id}")
+    return count > cap
+
+
+async def run_task(
+    ctx, task_id: int, action_builder, post_process=None, read_action: Optional[str] = None
+) -> dict:
+    """The single execution path for every worker.
+
+    `action_builder(payload)` returns an async callable `action(client)` that performs
+    the kurigram call and returns the success-result dict. Optional
+    `post_process(db, redis, account, payload, result)` runs in the same transaction
+    after a successful action (e.g. resolve_username persisting a peer). `read_action`,
+    when set, charges a warmup-exempt read against that action's per-account daily
+    budget and defers the task instead of running it once the cap is hit (§4.1).
+    """
+    session_maker = ctx["session_maker"]
+    redis = ctx.get("redis")
+    settings = get_settings()
+
+    async with session_maker() as db:
+        task = (
+            await db.execute(select(Task).where(Task.id == task_id))
+        ).scalar_one_or_none()
+        if not task:
+            return {"error": "task_not_found"}
+        if task.status != TaskStatus.QUEUED:
+            return {"error": "task_not_queued", "status": str(task.status)}
+
+        prep = await BaseTask.prepare(ctx, task.account_id, db)
+        if prep is None:
+            # Re-load account to decide defer vs leave-queued.
+            account = (
+                await db.execute(select(Account).options(selectinload(Account.proxy)).where(Account.id == task.account_id))
+            ).scalar_one_or_none()
+            defer_until = BaseTask.compute_defer_until(account) if account else None
+            if defer_until:
+                task.status = TaskStatus.DEFERRED
+                task.deferred_until = defer_until
+                await db.commit()
+                return {"deferred_until": defer_until.isoformat()}
+            # banned / sleeping / geo-critical: leave queued (blocked); do not run.
+            return {"blocked": True}
+
+        account = prep["account"]
+
+        # Strict per-account FIFO (FR-021): claim under a per-account advisory lock
+        # so two tasks for the SAME account can never both execute, no matter how
+        # many workers dispatch concurrently. If not claimed (account busy or this
+        # task is not the head of its queue), leave it QUEUED — enqueue_next picks
+        # the head when the running task finishes.
+        if not await BaseTask._claim_for_execution(db, task):
+            return {"queued": True, "reason": "fifo_account_busy"}
+
+        # Read-budget gate (§4.1): warmup-exempt reads still consume a per-account
+        # daily budget; over the cap we defer rather than hit Telegram.
+        if read_action is not None and await _read_budget_exceeded(
+            redis, account.id, read_action
+        ):
+            until = _now() + timedelta(seconds=3600)
+            task.status = TaskStatus.DEFERRED
+            task.deferred_until = until
+            task.error_code = "READ_BUDGET_EXCEEDED"
+            await db.commit()
+            await BaseTask.enqueue_next(account.id, db, redis)
+            return {"rate_limited": True, "deferred_until": until.isoformat()}
+
+        try:
+            result = await StatelessManager().execute(
+                account.id, action_builder(task.payload), db
+            )
+            if post_process is not None:
+                await post_process(db, redis, account, task.payload, result)
+            task.status = TaskStatus.COMPLETE
+            task.result = result
+            await db.commit()
+            await _webhook(
+                task.webhook_url,
+                {"event": "task_complete", "task_id": task.external_id, "result": result},
+                task.id,
+            )
+            return result or {}
+
+        except tg.FloodWait as e:
+            secs = tg.flood_seconds(e)
+            until = _now() + timedelta(seconds=secs)
+            account.status = AccountStatus.FLOOD
+            account.flood_until = until
+            task.status = TaskStatus.DEFERRED
+            task.deferred_until = until
+            task.error_code = "FLOOD_WAIT"
+            await db.commit()
+            await _webhook(
+                task.webhook_url or settings.N8N_SYSTEM_WEBHOOK_URL,
+                {
+                    "event": "flood_wait",
+                    "task_id": task.external_id,
+                    "account_id": account.id,
+                    "flood_until": until.isoformat(),
+                },
+                task.id,
+            )
+            return {"flood_until": until.isoformat()}
+
+        except tg.BAN_ERRORS as e:
+            account.status = AccountStatus.BANNED
+            account.ban_reason = type(e).__name__
+            account.flood_until = None
+            task.status = TaskStatus.FAILED
+            task.error_code = "BAN_DETECTED"
+            await db.commit()
+            await _webhook(
+                settings.N8N_SYSTEM_WEBHOOK_URL,
+                {
+                    "event": "ban_alert",
+                    "task_id": task.external_id,
+                    "account_id": account.id,
+                    "reason": account.ban_reason,
+                },
+                task.id,
+            )
+            return {"banned": True, "reason": account.ban_reason}
+
+        except _peer_id_invalid_types() as e:  # noqa: F841
+            await _handle_peer_id_invalid(db, redis, task, account.id)
+            task.status = TaskStatus.FAILED
+            task.error_code = "PEER_ID_INVALID"
+            await db.commit()
+            await _webhook(
+                task.webhook_url,
+                {"event": "task_failed", "task_id": task.external_id, "error_code": "PEER_ID_INVALID"},
+                task.id,
+            )
+            return {"error": "peer_id_invalid"}
+
+        except Exception as e:  # noqa: BLE001 — last-resort failure path
+            task.status = TaskStatus.FAILED
+            task.error_code = type(e).__name__
+            await db.commit()
+            await _webhook(
+                task.webhook_url,
+                {"event": "task_failed", "task_id": task.external_id, "error_code": task.error_code},
+                task.id,
+            )
+            return {"error": str(e)}
+
+        finally:
+            await BaseTask.enqueue_next(account.id, db, redis)
+
+
+def _peer_id_invalid_types():
+    """Tuple of PeerIdInvalid types to except (empty tuple if unavailable)."""
+    return (tg.PeerIdInvalid,) if tg.PeerIdInvalid is not None else tuple()
+
+
+async def _handle_peer_id_invalid(db, redis, task, account_id: int) -> None:
+    """Delete the stale per-account access hash and re-resolve the username (FR-104)."""
+    from app.db.models import PeerAccessHash
+
+    payload = task.payload or {}
+    peer_id = payload.get("peer_id")
+    if peer_id is not None:
+        row = (
+            await db.execute(
+                select(PeerAccessHash).where(
+                    PeerAccessHash.account_id == account_id,
+                    PeerAccessHash.peer_id == peer_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            await db.delete(row)
+            await db.flush()
+
+    username = payload.get("recipient_username") or payload.get("username")
+    if username and redis is not None:
+        try:
+            await redis.enqueue_job("resolve_username", task_id=task.id)
+        except Exception:  # pragma: no cover - enqueue best-effort
+            logger.warning("reresolve_enqueue_failed task=%s", task.id)
