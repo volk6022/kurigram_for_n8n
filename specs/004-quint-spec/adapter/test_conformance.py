@@ -32,7 +32,8 @@ from app.services import budget           # the code under test
 from app.db import redis_client as rc     # real peek/increment (no key-format guessing)
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
-TRACES = sorted(glob.glob(str(pathlib.Path(__file__).resolve().parent.parent / "traces" / "*.itf.json")))
+# only the fleet_safety (budget) traces — anti_ring traces have a different var shape
+TRACES = sorted(glob.glob(str(pathlib.Path(__file__).resolve().parent.parent / "traces" / "run*.itf.json")))
 
 # ---- model("a1") <-> real(account_id/api_id/subnet) topology, matching fleet_safety.qnt
 ACC_ID = {"a1": 1, "a2": 2, "a3": 3}
