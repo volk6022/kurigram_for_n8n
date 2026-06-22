@@ -66,3 +66,54 @@ TIME_SCALE=48 pytest -m accelerated -q                 # the ~3.5h virtual-week 
   at dispatch (the audit's "declared but unenforced" defect).
 - Anti-ring cooldown now filters on `WarmupCrossPair.cooldown_until` written in *virtual*
   time, so it compresses under acceleration (the old `created_at` wall-clock window did not).
+
+---
+
+## Update 2026-06-22 — runtime wiring, telemetry, invariants (the "enforced" pass)
+
+The first pass built and unit-tested every module but left two safety features defined
+**but never called from the worker path** — the same "declared but unenforced" defect
+class as the warmup gate. This pass wires them in, adds the FR-143 instrument, and
+guards the time invariant. Run on a real host (PG :5434 + Redis :6379, kurigram
+installed): **250 passed / 6 skipped / 0 failed** (`-m "not accelerated"`). Live
+`get_me` re-confirmed alive against real Telegram via the puls proxy on the imported
+tdata session.
+
+### What changed
+
+| Area | Was | Now |
+|---|---|---|
+| US6 budget (FR-340/341/342) | `budget.check_and_consume` defined, never called | wired into `base_task.run_task`: write actions consume per-account + api_id + /24-subnet budgets, stricter binds, defer at cap (`a23839c`) |
+| US5 humanizer (FR-330-333) | `Humanizer` built + unit-tested, never called | `base_task._humanize_before` applies typing/reaction/inter-action delay through the Clock before the kurigram call; `HUMANIZE_ACTIONS` flag (default on; off in tests) (`f7970e1`) |
+| FR-143 telemetry | unimplemented (the last red test) | `TelemetryEvent` table + `accounts.cohort/first_seen_at/banned_at` + idempotent migration `0002_telemetry` + `services/telemetry.py`; emits onboarded/action/flood/banned/warmup_tier (`00772b2`) |
+| R2 invariant | `warmup.run_warmup_tick` advanced warmup_day on raw `datetime.now` | reads `get_clock().now()`; `tests/unit/test_time_invariant.py` now fails any safety module that reaches for raw `datetime.now(`/`asyncio.sleep(` (`9b73993`) |
+| FR-352 caches | schedule LRU bounded but untested | `tests/unit/test_caches_bounded.py` proves cap + LRU eviction (`9b73993`) |
+
+### Defects fixed while wiring
+
+- `budget._aggregate_cap` floored at the per-account cap: for a single api_id/subnet
+  member the `0.6×` fraction returned 12 < the account's own cap of 20, throttling a
+  lone account below its individual budget. The aggregate now only bites for ≥2 members.
+  (Surfaced by the first real-Redis run of `test_budget_cap_and_reset_by_time`.)
+- Test double `_FakeArqRedis` gained `eval()` emulating the atomic rate-limit Lua — 003
+  moved the counter to `INCR+EXPIRE` via `redis.eval`, which the fake didn't support.
+- De-faked `test_s2_sc3_memory_threshold_graceful_restart`: extracted
+  `watcher_process.memory_over_threshold()` so the test drives real production code
+  instead of calling `sys.exit` itself and asserting it was called.
+
+### Pipeline order now enforced in `base_task.run_task`
+
+`prepare` gates (banned/sleeping/geo/datacenter-ASN/flood/working-hours) → strict
+per-account FIFO advisory-lock claim → read/write daily-budget gate → human pacing →
+kurigram call → telemetry. All behavioural time flows through `get_clock()`.
+
+### Still out of scope / not wired (honest)
+
+- TLS JA3/JA4 — backlog per spec.
+- Telemetry `sleeping` (in `prepare()` geo/asn paths) and `survival_tick` are not yet
+  emitted; reads get no humanizer delay (by design — read budget is their pacing).
+- `test_full_virtual_week` (the ~3.5 real-h `accelerated` SC-001 run) was launched at
+  `TIME_SCALE=48` to validate the budget+schedule cycle end-to-end; it builds its own
+  `Clock` and is independent of the wiring above.
+- Audit-flagged WEAK tests remain (e.g. mock-tautologies in
+  `tests/unit/test_warmup_schedule.py`); not blocking, tracked for a later cleanup.
