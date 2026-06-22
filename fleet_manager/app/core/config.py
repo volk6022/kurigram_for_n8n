@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     POSTGRES_USER: str = Field(default="fleet_user")
     POSTGRES_PASSWORD: str = Field(default="fleet_password")
     POSTGRES_DB: str = Field(default="fleet_db")
+    # FR-330-333: apply human reading/typing/inter-action delays (through the Clock)
+    # before each behavioural action. On in production; the test suite turns it off so
+    # the inter-action floor (60-300 virtual s) doesn't sleep real minutes at scale 1.
+    HUMANIZE_ACTIONS: bool = Field(default=True)
 
     def validate(self) -> None:
         if not self.N8N_SYSTEM_WEBHOOK_URL:

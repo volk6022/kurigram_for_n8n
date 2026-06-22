@@ -25,6 +25,10 @@ os.environ.setdefault(
     "postgresql+asyncpg://fleet_user:fleet_password@localhost:5434/fleet_test",
 )
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
+# Human pacing is real-time at TIME_SCALE=1; off by default in tests so the
+# inter-action floor (60-300 s) doesn't sleep real minutes. The dedicated humanizer
+# wiring test flips the flag on with a spy (no real sleep).
+os.environ.setdefault("HUMANIZE_ACTIONS", "false")
 
 import asyncio  # noqa: E402
 import subprocess  # noqa: E402

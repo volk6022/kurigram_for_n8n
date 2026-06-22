@@ -237,6 +237,27 @@ def _warmup_snapshot(account) -> dict:
     return {"use_case": account.use_case, "warmup_tier": account.warmup_tier}
 
 
+async def _humanize_before(task_type: str, payload: dict) -> None:
+    """Apply a human pre-action delay before the kurigram call (FR-330-333).
+
+    Replaces the old linear `0.1 s/char` cadence with reading/typing(+typo)/reaction/
+    inter-action timing from the Humanizer, all routed through the process Clock so it
+    compresses under TIME_SCALE. Gated by HUMANIZE_ACTIONS (off in tests, where the
+    60-300 s inter-action floor would otherwise sleep real minutes at scale 1).
+    """
+    if not get_settings().HUMANIZE_ACTIONS:
+        return
+    from app.services.humanizer import Humanizer
+
+    h = Humanizer(clock=get_clock())
+    if task_type == "send_message":
+        await h.typing_delay(str(payload.get("text", "")))
+    elif task_type == "react":
+        await h.reaction_delay()
+    elif task_type in ("join_group", "invite_to_group"):
+        await h.inter_action_delay()
+
+
 async def _consume_write_budget(redis, db, account, task_type: str):
     """Consume one unit of a write-action's daily budget plus its api_id/subnet
     aggregates and return the BudgetDecision (FR-340/341/342).
@@ -372,6 +393,10 @@ async def run_task(
                     "binding": decision.binding,
                     "deferred_until": until.isoformat(),
                 }
+
+        # Human pacing (FR-330-333): reading/typing/reaction/inter-action delay before
+        # the real Telegram call, through the Clock so it compresses under TIME_SCALE.
+        await _humanize_before(task.task_type, task.payload)
 
         try:
             result = await StatelessManager().execute(
