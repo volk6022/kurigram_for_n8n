@@ -14,6 +14,18 @@ from app.core import logging as app_logging
 
 logger = logging.getLogger(__name__)
 
+# A watcher restarts itself (Docker brings it back, reclaiming its shard) when host
+# memory crosses this line. Module-level + pure so it is unit-testable, unlike the old
+# inline closure (US2; SC).
+MEMORY_RESTART_THRESHOLD = 85.0
+
+
+def memory_over_threshold(threshold: float = MEMORY_RESTART_THRESHOLD) -> bool:
+    """True when host memory usage exceeds `threshold` percent."""
+    import psutil
+
+    return psutil.virtual_memory().percent > threshold
+
 
 async def main():
     app_logging.setup_logging()
@@ -97,13 +109,10 @@ async def main():
     logger.info(f"watcher_ready process_id={process_id} clients={len(clients)}")
 
     async def monitor_memory():
-        import psutil
-
         while True:
             await asyncio.sleep(30)
-            mem_percent = psutil.virtual_memory().percent
-            if mem_percent > 85:
-                logger.warning(f"memory_threshold_exceeded {mem_percent}%")
+            if memory_over_threshold():
+                logger.warning("memory_threshold_exceeded")
                 sys.exit(1)
 
     memory_task = asyncio.create_task(monitor_memory())

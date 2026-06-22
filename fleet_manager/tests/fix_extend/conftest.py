@@ -177,6 +177,14 @@ class _FakeArqRedis:
     async def expire(self, key, ttl):
         return True
 
+    async def eval(self, script, numkeys, *args):
+        # Emulate the atomic rate-limit Lua (_RATE_LIMIT_LUA): INCR the key and
+        # set EXPIRE on first write. The fake has no real TTL, so we only mirror
+        # the returned counter the production call relies on (FR-350).
+        key = args[0]
+        self.kv[key] = int(self.kv.get(key, 0)) + 1
+        return self.kv[key]
+
     async def set(self, key, value, *a, **k):
         self.kv[key] = value
 

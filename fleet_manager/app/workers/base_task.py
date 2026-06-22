@@ -13,11 +13,13 @@ from typing import Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
+from app.core.clock import get_clock
 from app.core.config import get_settings
 from app.core.constants import AccountStatus, TaskStatus
-from app.db.models import Account, Task
-from app.services import geo_match, working_hours
-from app.services.geo_match import RiskLevel
+from app.core import floodwait as fw
+from app.db.models import Account, ApiCredential, Task
+from app.services import geo_match, telemetry, working_hours
+from app.services.geo_match import RiskLevel, is_datacenter_asn
 from app.services.stateless_manager import StatelessManager
 from app.services.webhook_sender import WebhookSender
 from app.workers import _tg_errors as tg
@@ -26,14 +28,21 @@ logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    # Feature 003: read through the time-scale Clock so flood/working-hours/defer math
+    # compresses under TIME_SCALE. At TIME_SCALE=1 this is exactly datetime.now(utc).
+    return get_clock().now()
 
 
 class BaseTask:
     @staticmethod
-    async def prepare(ctx, account_id: int, db) -> Optional[dict]:
+    async def prepare(ctx, account_id: int, db, account_facing: bool = True) -> Optional[dict]:
         """Account-runnability gate. Returns {"account": account} if the account may
-        run a task right now, else None (banned/sleeping/geo-critical/flood/off-hours).
+        run a task right now, else None (banned/sleeping/geo-critical/asn-block/flood/
+        off-hours).
+
+        `account_facing` is True for behavioural actions (send/join/react/invite) and
+        False for warmup-exempt public reads; the datacenter-ASN block-list (FR-310)
+        gates only account-facing actions.
         """
         account = (
             await db.execute(
@@ -61,6 +70,28 @@ class BaseTask:
                 delivery_id=0,
                 url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
                 payload={"event": "geo_reject", "account_id": account_id},
+            )
+            return None
+
+        # Datacenter-ASN block-list gate (FR-310). Previously declared (GeoMatch rated
+        # datacenter ASNs HIGH) but never enforced at dispatch — the audit's worst
+        # defect class. Account-facing actions on a datacenter ASN are rejected and the
+        # account is put to sleep; warmup-exempt reads are unaffected.
+        if (
+            account_facing
+            and account.proxy is not None
+            and is_datacenter_asn(account.proxy.asn)
+        ):
+            account.status = AccountStatus.SLEEPING
+            await db.commit()
+            await WebhookSender().send(
+                delivery_id=0,
+                url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
+                payload={
+                    "event": "asn_block",
+                    "account_id": account_id,
+                    "asn": account.proxy.asn,
+                },
             )
             return None
 
@@ -179,6 +210,97 @@ async def _read_budget_exceeded(redis, account_id: int, read_action: str) -> boo
     return count > cap
 
 
+# task_type -> the per-account daily budget action it consumes (feature 003,
+# FR-340/342). Reads charge their own budget (see _read_budget_exceeded); warmup_action
+# is internal and resolve_username is a warmup-exempt read, so neither is listed here.
+WRITE_BUDGET_ACTION = {
+    "send_message": "messages_per_day",
+    "join_group": "joins_per_day",
+    "invite_to_group": "invites_per_day",
+    "react": "reactions_per_day",
+}
+
+# Behavioural target-kind per task_type for telemetry — shape only, never PII (FR-143).
+TARGET_KIND = {
+    "send_message": "user",
+    "join_group": "group",
+    "invite_to_group": "user",
+    "react": "message",
+    "resolve_username": "peer",
+    "get_chat_info": "peer",
+    "get_chat_history": "channel",
+}
+
+
+def _warmup_snapshot(account) -> dict:
+    """The safety params in force for this account, captured with each event (FR-143)."""
+    return {"use_case": account.use_case, "warmup_tier": account.warmup_tier}
+
+
+async def _humanize_before(task_type: str, payload: dict) -> None:
+    """Apply a human pre-action delay before the kurigram call (FR-330-333).
+
+    Replaces the old linear `0.1 s/char` cadence with reading/typing(+typo)/reaction/
+    inter-action timing from the Humanizer, all routed through the process Clock so it
+    compresses under TIME_SCALE. Gated by HUMANIZE_ACTIONS (off in tests, where the
+    60-300 s inter-action floor would otherwise sleep real minutes at scale 1).
+    """
+    if not get_settings().HUMANIZE_ACTIONS:
+        return
+    from app.services.humanizer import Humanizer
+
+    h = Humanizer(clock=get_clock())
+    if task_type == "send_message":
+        await h.typing_delay(str(payload.get("text", "")))
+    elif task_type == "react":
+        await h.reaction_delay()
+    elif task_type in ("join_group", "invite_to_group"):
+        await h.inter_action_delay()
+
+
+async def _consume_write_budget(redis, db, account, task_type: str):
+    """Consume one unit of a write-action's daily budget plus its api_id/subnet
+    aggregates and return the BudgetDecision (FR-340/341/342).
+
+    Returns None — "no daily-budget gate applies, proceed" — when redis is absent, the
+    task_type isn't budgeted, or the action carries no positive cap for the account's
+    use_case. A zero cap means the use_case doesn't permit the action at all; that
+    permission decision belongs to the warmup/use_case gate, so we skip the daily-limit
+    consume here rather than double-gate (and so direct-DB worker tests still run).
+    """
+    if redis is None:
+        return None
+    action = WRITE_BUDGET_ACTION.get(task_type)
+    if action is None:
+        return None
+    from app.services import budget
+
+    if budget.effective_cap("conservative", account.use_case, action, False) <= 0:
+        return None
+
+    cred = (
+        await db.execute(
+            select(ApiCredential).where(ApiCredential.id == account.api_credential_id)
+        )
+    ).scalar_one_or_none()
+    api_id = cred.api_id if cred else account.api_credential_id
+    members = cred.account_count if cred and cred.account_count else 1
+
+    return await budget.check_and_consume(
+        redis,
+        get_clock(),
+        account_id=account.id,
+        api_id=api_id,
+        proxy_subnet=f"proxy:{account.proxy_id}",
+        action=action,
+        use_case=account.use_case,
+        cap_profile="conservative",
+        is_premium=False,
+        api_id_member_count=members,
+        subnet_member_count=1,
+    )
+
+
 async def run_task(
     ctx, task_id: int, action_builder, post_process=None, read_action: Optional[str] = None
 ) -> dict:
@@ -204,7 +326,9 @@ async def run_task(
         if task.status != TaskStatus.QUEUED:
             return {"error": "task_not_queued", "status": str(task.status)}
 
-        prep = await BaseTask.prepare(ctx, task.account_id, db)
+        prep = await BaseTask.prepare(
+            ctx, task.account_id, db, account_facing=read_action is None
+        )
         if prep is None:
             # Re-load account to decide defer vs leave-queued.
             account = (
@@ -242,6 +366,38 @@ async def run_task(
             await BaseTask.enqueue_next(account.id, db, redis)
             return {"rate_limited": True, "deferred_until": until.isoformat()}
 
+        # Write-action daily-cap gate (FR-340/341/342): behavioural actions with a
+        # positive per-day cap consume one unit of the per-account budget plus the
+        # api_id and /24-subnet aggregates; the stricter binds. Over cap we defer
+        # rather than touch Telegram, then hand the account's queue to the next task.
+        if read_action is None:
+            decision = await _consume_write_budget(redis, db, account, task.task_type)
+            if decision is not None and not decision.allowed:
+                until = _now() + timedelta(seconds=3600)
+                task.status = TaskStatus.DEFERRED
+                task.deferred_until = until
+                task.error_code = f"BUDGET_{(decision.binding or 'cap').upper()}"
+                await telemetry.record_for_account(
+                    db, account,
+                    event_type=telemetry.ACTION,
+                    action_type=task.task_type,
+                    target_kind=TARGET_KIND.get(task.task_type),
+                    cause=f"budget_{decision.binding}",
+                    outcome="deferred",
+                    warmup_params=_warmup_snapshot(account),
+                )
+                await db.commit()
+                await BaseTask.enqueue_next(account.id, db, redis)
+                return {
+                    "rate_limited": True,
+                    "binding": decision.binding,
+                    "deferred_until": until.isoformat(),
+                }
+
+        # Human pacing (FR-330-333): reading/typing/reaction/inter-action delay before
+        # the real Telegram call, through the Clock so it compresses under TIME_SCALE.
+        await _humanize_before(task.task_type, task.payload)
+
         try:
             result = await StatelessManager().execute(
                 account.id, action_builder(task.payload), db
@@ -250,6 +406,14 @@ async def run_task(
                 await post_process(db, redis, account, task.payload, result)
             task.status = TaskStatus.COMPLETE
             task.result = result
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.ACTION,
+                action_type=task.task_type,
+                target_kind=TARGET_KIND.get(task.task_type),
+                outcome="ok",
+                warmup_params=_warmup_snapshot(account),
+            )
             await db.commit()
             await _webhook(
                 task.webhook_url,
@@ -259,13 +423,37 @@ async def run_task(
             return result or {}
 
         except tg.FloodWait as e:
-            secs = tg.flood_seconds(e)
+            base_secs = tg.flood_seconds(e)
+            # Adaptive escalation (FR-351): repeated FloodWaits for this account inside
+            # the escalation window multiply the wait. The window counter uses the
+            # Clock-scaled TTL so it expires correctly under acceleration too.
+            prior = 0
+            if redis is not None:
+                from app.db import redis_client as rc
+
+                count = await rc.rate_limit_increment(
+                    redis,
+                    f"flood:{account.id}",
+                    ttl=fw.ESCALATION_WINDOW_SECONDS,
+                    clock=get_clock(),
+                )
+                prior = max(0, count - 1)
+            secs = fw.escalated_wait(base_secs, prior)
             until = _now() + timedelta(seconds=secs)
             account.status = AccountStatus.FLOOD
             account.flood_until = until
             task.status = TaskStatus.DEFERRED
             task.deferred_until = until
             task.error_code = "FLOOD_WAIT"
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.FLOOD,
+                action_type=task.task_type,
+                target_kind=TARGET_KIND.get(task.task_type),
+                cause=type(e).__name__,
+                outcome="flood",
+                warmup_params=_warmup_snapshot(account),
+            )
             await db.commit()
             await _webhook(
                 task.webhook_url or settings.N8N_SYSTEM_WEBHOOK_URL,
@@ -283,8 +471,18 @@ async def run_task(
             account.status = AccountStatus.BANNED
             account.ban_reason = type(e).__name__
             account.flood_until = None
+            account.banned_at = _now()        # survival window closes here (FR-143)
             task.status = TaskStatus.FAILED
             task.error_code = "BAN_DETECTED"
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.BANNED,
+                action_type=task.task_type,
+                target_kind=TARGET_KIND.get(task.task_type),
+                cause=account.ban_reason,
+                outcome="banned",
+                warmup_params=_warmup_snapshot(account),
+            )
             await db.commit()
             await _webhook(
                 settings.N8N_SYSTEM_WEBHOOK_URL,

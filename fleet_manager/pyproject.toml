@@ -54,6 +54,9 @@ python_functions = ["test_*"]
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]
+markers = [
+    "accelerated: long time-compressed safety-cycle test (~3.5 real h for a virtual week at TIME_SCALE=48); run nightly, not on every PR",
+]
 addopts = "-ra --strict-markers"
 
 [tool.coverage.run]

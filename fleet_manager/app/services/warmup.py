@@ -67,6 +67,15 @@ class WarmupPipeline:
             if new_tier == WarmupTier.READY:
                 account.status = AccountStatus.ACTIVE
 
+            from app.services import telemetry
+
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.WARMUP_TIER,
+                cause=f"{old_tier}->{new_tier}",
+                outcome="ready" if new_tier == WarmupTier.READY else "ok",
+                warmup_params={"use_case": account.use_case, "warmup_tier": new_tier},
+            )
             await db.commit()
 
             settings = get_settings()
@@ -94,22 +103,21 @@ class WarmupPipeline:
     ) -> Optional[int]:
         from sqlalchemy import select
         from app.db.models import WarmupCrossPair
+        from app.core.clock import get_clock
 
-        since = datetime.utcnow() - timedelta(days=7)
-
+        # Enforce the 48h per-pair cooldown (FR-311) by the Clock-written cooldown_until
+        # (virtual time), NOT a wall-clock created_at window — so the cooldown actually
+        # compresses under TIME_SCALE in the accelerated harness. A pair is "on cooldown"
+        # while its cooldown_until is still in the (virtual) future.
+        now = get_clock().now()
         stmt = select(WarmupCrossPair).where(
             WarmupCrossPair.source_account_id == source_account_id,
-            WarmupCrossPair.created_at >= since,
+            WarmupCrossPair.cooldown_until > now,
         )
         result = await db.execute(stmt)
         pairs = result.scalars().all()
 
         used_targets = {p.target_account_id for p in pairs}
-
-        recent_targets = set()
-        for pair in pairs:
-            if pair.target_account_id in target_pool:
-                recent_targets.add(pair.target_account_id)
 
         available = [
             t for t in target_pool if t not in used_targets and t != source_account_id
@@ -194,8 +202,11 @@ class WarmupPipeline:
 
     async def schedule_cross_message(self, source_id: int, target_id: int, db) -> None:
         from app.db.models import WarmupCrossPair
+        from app.core.clock import get_clock
 
-        cooldown = datetime.utcnow() + timedelta(days=2)
+        # 48h pair cooldown stamped in virtual time (FR-311) so it compresses under
+        # TIME_SCALE and is honoured by select_cross_pair's cooldown_until filter.
+        cooldown = get_clock().now() + timedelta(days=2)
 
         pair = WarmupCrossPair(
             source_account_id=source_id,
@@ -231,15 +242,19 @@ async def run_warmup_tick(session_maker, redis, now=None) -> dict:
 
     Idempotent: safe to run on every cron firing and on worker restart.
     """
-    from datetime import datetime, timezone
+    from datetime import timezone
 
     from sqlalchemy import select
 
+    from app.core.clock import get_clock
     from app.core.constants import AccountStatus
     from app.db.models import Account
     from app.services.webhook_sender import WebhookSender
 
-    now = now or datetime.now(timezone.utc)
+    # Behavioural time through the Clock (R2/FR-302): warmup-day advancement compresses
+    # under TIME_SCALE so a virtual week of warmup runs in the accelerated cycle. A
+    # no-op vs datetime.now(utc) at TIME_SCALE=1.
+    now = now or get_clock().now()
     result: dict = {"advanced": [], "enqueued": []}
     pipeline = WarmupPipeline()
     sender = WebhookSender()

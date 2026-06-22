@@ -37,6 +37,16 @@ NOT_FOUND_ERRORS = tuple(
 )
 
 
+# Conservative fallback when a FloodWait carries no parseable duration (feature 003,
+# FR-351 / C-1): raised from 60s to 300s — re-flooding after too short a wait escalates
+# the ban, so erring long is safer.
+FLOODWAIT_FALLBACK_SECONDS = 300
+
+
 def flood_seconds(exc) -> int:
     """Seconds to wait for a FloodWait, defensively."""
-    return int(getattr(exc, "value", None) or getattr(exc, "x", None) or 60)
+    return int(
+        getattr(exc, "value", None)
+        or getattr(exc, "x", None)
+        or FLOODWAIT_FALLBACK_SECONDS
+    )
