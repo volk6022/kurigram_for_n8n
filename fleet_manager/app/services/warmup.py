@@ -242,15 +242,19 @@ async def run_warmup_tick(session_maker, redis, now=None) -> dict:
 
     Idempotent: safe to run on every cron firing and on worker restart.
     """
-    from datetime import datetime, timezone
+    from datetime import timezone
 
     from sqlalchemy import select
 
+    from app.core.clock import get_clock
     from app.core.constants import AccountStatus
     from app.db.models import Account
     from app.services.webhook_sender import WebhookSender
 
-    now = now or datetime.now(timezone.utc)
+    # Behavioural time through the Clock (R2/FR-302): warmup-day advancement compresses
+    # under TIME_SCALE so a virtual week of warmup runs in the accelerated cycle. A
+    # no-op vs datetime.now(utc) at TIME_SCALE=1.
+    now = now or get_clock().now()
     result: dict = {"advanced": [], "enqueued": []}
     pipeline = WarmupPipeline()
     sender = WebhookSender()
