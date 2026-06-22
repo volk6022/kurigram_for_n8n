@@ -65,9 +65,14 @@ def decide(per_account_remaining: int, aggregate_remaining: Optional[int]) -> Bu
 
 
 def _aggregate_cap(profile: str, use_case: str, action: str, member_count: int) -> int:
-    """Default aggregate cap = fraction × (per-account cap × members)."""
+    """Aggregate cap = fraction × (per-account cap × members), but never stricter than
+    a single member's own per-account cap. The aggregate exists to stop the *fleet*
+    from cascading — it must not throttle a lone account below the individual budget it
+    is already entitled to (FR-342). So for one member it equals the per-account cap;
+    the 0.6 fraction only bites once ≥2 members share an api_id/subnet."""
     per_account = safety_config.rate_limit_for_profile(profile, use_case).get(action, 0)
-    return max(1, round(AGGREGATE_FRACTION * per_account * max(1, member_count)))
+    scaled = round(AGGREGATE_FRACTION * per_account * max(1, member_count))
+    return max(per_account, scaled)
 
 
 async def check_and_consume(

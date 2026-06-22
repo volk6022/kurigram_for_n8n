@@ -17,7 +17,7 @@ from app.core.clock import get_clock
 from app.core.config import get_settings
 from app.core.constants import AccountStatus, TaskStatus
 from app.core import floodwait as fw
-from app.db.models import Account, Task
+from app.db.models import Account, ApiCredential, Task
 from app.services import geo_match, working_hours
 from app.services.geo_match import RiskLevel, is_datacenter_asn
 from app.services.stateless_manager import StatelessManager
@@ -210,6 +210,60 @@ async def _read_budget_exceeded(redis, account_id: int, read_action: str) -> boo
     return count > cap
 
 
+# task_type -> the per-account daily budget action it consumes (feature 003,
+# FR-340/342). Reads charge their own budget (see _read_budget_exceeded); warmup_action
+# is internal and resolve_username is a warmup-exempt read, so neither is listed here.
+WRITE_BUDGET_ACTION = {
+    "send_message": "messages_per_day",
+    "join_group": "joins_per_day",
+    "invite_to_group": "invites_per_day",
+    "react": "reactions_per_day",
+}
+
+
+async def _consume_write_budget(redis, db, account, task_type: str):
+    """Consume one unit of a write-action's daily budget plus its api_id/subnet
+    aggregates and return the BudgetDecision (FR-340/341/342).
+
+    Returns None — "no daily-budget gate applies, proceed" — when redis is absent, the
+    task_type isn't budgeted, or the action carries no positive cap for the account's
+    use_case. A zero cap means the use_case doesn't permit the action at all; that
+    permission decision belongs to the warmup/use_case gate, so we skip the daily-limit
+    consume here rather than double-gate (and so direct-DB worker tests still run).
+    """
+    if redis is None:
+        return None
+    action = WRITE_BUDGET_ACTION.get(task_type)
+    if action is None:
+        return None
+    from app.services import budget
+
+    if budget.effective_cap("conservative", account.use_case, action, False) <= 0:
+        return None
+
+    cred = (
+        await db.execute(
+            select(ApiCredential).where(ApiCredential.id == account.api_credential_id)
+        )
+    ).scalar_one_or_none()
+    api_id = cred.api_id if cred else account.api_credential_id
+    members = cred.account_count if cred and cred.account_count else 1
+
+    return await budget.check_and_consume(
+        redis,
+        get_clock(),
+        account_id=account.id,
+        api_id=api_id,
+        proxy_subnet=f"proxy:{account.proxy_id}",
+        action=action,
+        use_case=account.use_case,
+        cap_profile="conservative",
+        is_premium=False,
+        api_id_member_count=members,
+        subnet_member_count=1,
+    )
+
+
 async def run_task(
     ctx, task_id: int, action_builder, post_process=None, read_action: Optional[str] = None
 ) -> dict:
@@ -274,6 +328,25 @@ async def run_task(
             await db.commit()
             await BaseTask.enqueue_next(account.id, db, redis)
             return {"rate_limited": True, "deferred_until": until.isoformat()}
+
+        # Write-action daily-cap gate (FR-340/341/342): behavioural actions with a
+        # positive per-day cap consume one unit of the per-account budget plus the
+        # api_id and /24-subnet aggregates; the stricter binds. Over cap we defer
+        # rather than touch Telegram, then hand the account's queue to the next task.
+        if read_action is None:
+            decision = await _consume_write_budget(redis, db, account, task.task_type)
+            if decision is not None and not decision.allowed:
+                until = _now() + timedelta(seconds=3600)
+                task.status = TaskStatus.DEFERRED
+                task.deferred_until = until
+                task.error_code = f"BUDGET_{(decision.binding or 'cap').upper()}"
+                await db.commit()
+                await BaseTask.enqueue_next(account.id, db, redis)
+                return {
+                    "rate_limited": True,
+                    "binding": decision.binding,
+                    "deferred_until": until.isoformat(),
+                }
 
         try:
             result = await StatelessManager().execute(

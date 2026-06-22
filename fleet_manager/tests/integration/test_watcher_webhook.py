@@ -3,7 +3,6 @@ Story 2: Real-Time Incoming Message Monitoring
 Acceptance scenarios from spec.md §User Story 2
 """
 import json
-import sys
 import time
 import pytest
 import httpx
@@ -112,38 +111,28 @@ async def test_s2_sc2_rotation_cycle_accounts(account_factory, session_maker, re
             pass
 
 
-@pytest.mark.asyncio
-async def test_s2_sc3_memory_threshold_graceful_restart():
+def test_s2_sc3_memory_threshold_graceful_restart():
     """
     Given a watcher process monitors memory usage,
-    When available memory exceeds 85%,
-    Then sys.exit(1) is called to trigger a Docker restart — no queued messages are lost
-    because Docker restarts the process and it reclaims its shard on startup.
+    When host memory exceeds the restart threshold (85%),
+    Then `memory_over_threshold()` reports True so the monitor loop will sys.exit(1)
+    and Docker restarts the process, which reclaims its shard on startup.
+
+    This drives the REAL production predicate (app.watchers.watcher_process), mocking
+    only psutil — not a re-implementation of the check inside the test.
     """
-    import psutil
+    from app.watchers.watcher_process import (
+        MEMORY_RESTART_THRESHOLD,
+        memory_over_threshold,
+    )
 
-    mock_mem = MagicMock()
-    mock_mem.percent = 90.0
+    high = MagicMock(percent=90.0)
+    low = MagicMock(percent=42.0)
+    edge = MagicMock(percent=MEMORY_RESTART_THRESHOLD)  # exactly at the line → not over
 
-    exit_called = False
-    exit_code = None
-
-    def capture_exit(code):
-        nonlocal exit_called, exit_code
-        exit_called = True
-        exit_code = code
-        raise SystemExit(code)
-
-    with patch("psutil.virtual_memory", return_value=mock_mem):
-        memory = psutil.virtual_memory()
-        assert memory.percent == 90.0
-
-        if memory.percent > 85:
-            with patch.object(sys, "exit", side_effect=capture_exit):
-                try:
-                    sys.exit(1)
-                except SystemExit:
-                    pass
-
-    assert exit_called, "sys.exit() must be called when memory exceeds 85%"
-    assert exit_code == 1, "Exit code must be 1 for graceful Docker restart signal"
+    with patch("psutil.virtual_memory", return_value=high):
+        assert memory_over_threshold() is True
+    with patch("psutil.virtual_memory", return_value=low):
+        assert memory_over_threshold() is False
+    with patch("psutil.virtual_memory", return_value=edge):
+        assert memory_over_threshold() is False

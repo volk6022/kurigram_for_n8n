@@ -146,6 +146,54 @@ async def test_claim_only_head_of_queue(account_factory, session_maker):
     assert b.status == TaskStatus.QUEUED
 
 
+# --- FR-340/342: write-action daily cap defers once the per-account budget is hit --
+@pytest.mark.asyncio
+async def test_write_budget_caps_and_defers(account_factory, session_maker, fake_tg, fake_redis):
+    from app.services import budget
+
+    ids = await account_factory(status="active", warmup_tier="ready", use_case="cold_dm")
+    acc = ids["account_id"]
+    cap = budget.effective_cap("conservative", "cold_dm", "messages_per_day", False)
+    assert cap == 20
+    # Pre-fill the per-account messages budget to its cap so the next send is over.
+    fake_redis.kv[f"rate:budget:acct:{acc}:messages_per_day"] = str(cap)
+    tid = await _mk_task(
+        session_maker, acc, payload={"peer_id": 1, "recipient_username": "bob", "text": "hi"}
+    )
+
+    with respx.mock(assert_all_mocked=False, assert_all_called=False) as m:
+        _all_post_ok(m)
+        ctx = {"session_maker": session_maker, "redis": fake_redis}
+        result = await send_message(ctx, tid)
+
+    assert result.get("rate_limited") is True
+    assert result.get("binding") == "per_account"
+    async with session_maker() as s:
+        task = (await s.execute(select(Task).where(Task.id == tid))).scalar_one()
+    assert task.status == TaskStatus.DEFERRED
+    assert task.error_code == "BUDGET_PER_ACCOUNT"
+
+
+# --- FR-340: a write action UNDER cap runs and consumes one budget unit ------------
+@pytest.mark.asyncio
+async def test_write_budget_consumes_one_unit_when_allowed(
+    account_factory, session_maker, fake_tg, fake_redis
+):
+    ids = await account_factory(status="active", warmup_tier="ready", use_case="cold_dm")
+    acc = ids["account_id"]
+    tid = await _mk_task(
+        session_maker, acc, payload={"peer_id": 1, "recipient_username": "bob", "text": "hi"}
+    )
+
+    with respx.mock(assert_all_mocked=False, assert_all_called=False) as m:
+        _all_post_ok(m)
+        ctx = {"session_maker": session_maker, "redis": fake_redis}
+        result = await send_message(ctx, tid)
+
+    assert result.get("telegram_message_id") == 123        # sent, not deferred
+    assert int(fake_redis.kv[f"rate:budget:acct:{acc}:messages_per_day"]) == 1
+
+
 # --- FR-013: FloodWait defers, no early retry, account -> flood -------------------
 @pytest.mark.asyncio
 async def test_floodwait_defers(account_factory, session_maker, fake_tg, fake_redis):
