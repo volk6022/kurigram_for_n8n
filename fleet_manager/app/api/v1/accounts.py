@@ -14,8 +14,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.api import deps
+from app.core.clock import get_clock
 from app.core.constants import AccountStatus, UseCase, WarmupTier
 from app.db.models import Account, ApiCredential, Proxy
+from app.services import telemetry
 from app.services.fingerprint import DeviceFingerprintGenerator
 from app.services.geo_match import GeoMatchValidator, RiskLevel
 from app.services.proxy_manager import ProxyManager
@@ -43,6 +45,7 @@ class OnboardRequest(BaseModel):
     tz_offset: Optional[int] = None
     work_start: int = 8
     work_end: int = 22
+    cohort: Optional[str] = Field(default=None, description="experiment cohort label (FR-143)")
     # Imported-session identity (FR-146) — preserve original fingerprint + api_id.
     api_id: Optional[int] = None
     api_hash: Optional[str] = None
@@ -171,11 +174,17 @@ async def create_account(request: OnboardRequest, db: deps.GetDB, api_key: deps.
         warmup_day=0,
         work_start=request.work_start,
         work_end=request.work_end,
+        cohort=request.cohort,
+        first_seen_at=get_clock().now(),   # survival window opens here (FR-143)
     )
     db.add(account)
     cred.account_count += 1
     await db.flush()
     account_id = account.id
+    await telemetry.record_for_account(
+        db, account, event_type=telemetry.ONBOARDED, outcome="ok",
+        warmup_params={"use_case": account.use_case, "warmup_tier": account.warmup_tier},
+    )
     await db.commit()
 
     return {

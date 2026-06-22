@@ -55,6 +55,15 @@ class Account(Base):
     last_activity_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Research-instrument denormalisation (FR-143): cohort label + survival window.
+    # survival_time = banned_at - first_seen_at, compared across cohorts (SC-112).
+    cohort: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    first_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    banned_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default="now()"
     )
@@ -221,4 +230,37 @@ class WarmupCrossPair(Base):
     )
     target_account: Mapped["Account"] = relationship(
         "Account", foreign_keys=[target_account_id]
+    )
+
+
+class TelemetryEvent(Base):
+    """Behaviour & ban telemetry — the experiment's primary output (FR-143).
+
+    Records only the behavioural SHAPE of fleet events: lifecycle transitions with
+    cause+timestamp, the warmup/limit params in force, and a per-action log
+    (type, target-kind, outcome). Stores NO message content and NO PII, so two cohorts
+    run under different safety parameters can be exported and compared (SC-112).
+    `account_id` is nullable so an event survives the account row it describes.
+    """
+    __tablename__ = "telemetry_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    account_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("accounts.id"), nullable=True
+    )
+    cohort: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # onboarded|warmup_tier|flood|sleeping|banned|action|survival_tick
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    cause: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    action_type: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    target_kind: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    outcome: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    warmup_params: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default="now()"
+    )
+
+    __table_args__ = (
+        Index("idx_telemetry_account", "account_id", "created_at"),
+        Index("idx_telemetry_cohort", "cohort", "event_type"),
     )

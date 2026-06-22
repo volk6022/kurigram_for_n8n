@@ -67,6 +67,15 @@ class WarmupPipeline:
             if new_tier == WarmupTier.READY:
                 account.status = AccountStatus.ACTIVE
 
+            from app.services import telemetry
+
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.WARMUP_TIER,
+                cause=f"{old_tier}->{new_tier}",
+                outcome="ready" if new_tier == WarmupTier.READY else "ok",
+                warmup_params={"use_case": account.use_case, "warmup_tier": new_tier},
+            )
             await db.commit()
 
             settings = get_settings()

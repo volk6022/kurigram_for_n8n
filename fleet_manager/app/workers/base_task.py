@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.constants import AccountStatus, TaskStatus
 from app.core import floodwait as fw
 from app.db.models import Account, ApiCredential, Task
-from app.services import geo_match, working_hours
+from app.services import geo_match, telemetry, working_hours
 from app.services.geo_match import RiskLevel, is_datacenter_asn
 from app.services.stateless_manager import StatelessManager
 from app.services.webhook_sender import WebhookSender
@@ -220,6 +220,22 @@ WRITE_BUDGET_ACTION = {
     "react": "reactions_per_day",
 }
 
+# Behavioural target-kind per task_type for telemetry — shape only, never PII (FR-143).
+TARGET_KIND = {
+    "send_message": "user",
+    "join_group": "group",
+    "invite_to_group": "user",
+    "react": "message",
+    "resolve_username": "peer",
+    "get_chat_info": "peer",
+    "get_chat_history": "channel",
+}
+
+
+def _warmup_snapshot(account) -> dict:
+    """The safety params in force for this account, captured with each event (FR-143)."""
+    return {"use_case": account.use_case, "warmup_tier": account.warmup_tier}
+
 
 async def _consume_write_budget(redis, db, account, task_type: str):
     """Consume one unit of a write-action's daily budget plus its api_id/subnet
@@ -340,6 +356,15 @@ async def run_task(
                 task.status = TaskStatus.DEFERRED
                 task.deferred_until = until
                 task.error_code = f"BUDGET_{(decision.binding or 'cap').upper()}"
+                await telemetry.record_for_account(
+                    db, account,
+                    event_type=telemetry.ACTION,
+                    action_type=task.task_type,
+                    target_kind=TARGET_KIND.get(task.task_type),
+                    cause=f"budget_{decision.binding}",
+                    outcome="deferred",
+                    warmup_params=_warmup_snapshot(account),
+                )
                 await db.commit()
                 await BaseTask.enqueue_next(account.id, db, redis)
                 return {
@@ -356,6 +381,14 @@ async def run_task(
                 await post_process(db, redis, account, task.payload, result)
             task.status = TaskStatus.COMPLETE
             task.result = result
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.ACTION,
+                action_type=task.task_type,
+                target_kind=TARGET_KIND.get(task.task_type),
+                outcome="ok",
+                warmup_params=_warmup_snapshot(account),
+            )
             await db.commit()
             await _webhook(
                 task.webhook_url,
@@ -387,6 +420,15 @@ async def run_task(
             task.status = TaskStatus.DEFERRED
             task.deferred_until = until
             task.error_code = "FLOOD_WAIT"
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.FLOOD,
+                action_type=task.task_type,
+                target_kind=TARGET_KIND.get(task.task_type),
+                cause=type(e).__name__,
+                outcome="flood",
+                warmup_params=_warmup_snapshot(account),
+            )
             await db.commit()
             await _webhook(
                 task.webhook_url or settings.N8N_SYSTEM_WEBHOOK_URL,
@@ -404,8 +446,18 @@ async def run_task(
             account.status = AccountStatus.BANNED
             account.ban_reason = type(e).__name__
             account.flood_until = None
+            account.banned_at = _now()        # survival window closes here (FR-143)
             task.status = TaskStatus.FAILED
             task.error_code = "BAN_DETECTED"
+            await telemetry.record_for_account(
+                db, account,
+                event_type=telemetry.BANNED,
+                action_type=task.task_type,
+                target_kind=TARGET_KIND.get(task.task_type),
+                cause=account.ban_reason,
+                outcome="banned",
+                warmup_params=_warmup_snapshot(account),
+            )
             await db.commit()
             await _webhook(
                 settings.N8N_SYSTEM_WEBHOOK_URL,
