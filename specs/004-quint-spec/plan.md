@@ -56,10 +56,10 @@ and the wall-clock Clock arithmetic (already guarded by `test_time_invariant.py`
 
 - Installed: **Quint 0.32.0**, **Node 24** → `quint parse/typecheck/run/test` and ITF
   export all work; the simulator + MBT conformance path is fully usable.
-- **`quint verify` is blocked**: Apalache needs **JDK ≥ 17**; this host has **JDK 1.8**.
-  So we get the bounded *exhaustive* guarantee only after a JDK 17 is installed. Until
-  then the model is checked by `quint run` (random simulation, many samples) — strong,
-  but `[ok]` ≠ proof. Install Temurin 17 to unlock `quint verify`.
+- **`quint verify` now passes** (Apalache 0.56.1 on **Temurin 25 LTS**) — all three modules
+  are exhaustively `[ok]` to depths 10 / 7 / 7. Getting there on Windows needed two
+  workarounds (manual curl of the Apalache tarball; running the gRPC server ourselves to
+  dodge a Node `spawn EINVAL` on the `.bat` launcher) — both documented in the README.
 
 ## Verification
 

@@ -90,20 +90,52 @@ The anti-ring and warmup invariants are reachable by random simulation, so the m
 violations are found by `quint run` directly — the budget caps (20–100) are too high for
 random sim, so they are pinned by the deterministic `run` tests + the adapter instead.
 
+`quint verify` (Apalache, **exhaustive** up to the step bound — JDK 25 LTS, see below):
+
+| Module | bound | result | time |
+|--------|-------|--------|------|
+| `warmup_tiers` | depth 10 | **[ok]** no violation | 20 s |
+| `fleet_safety` | depth 7  | **[ok]** no violation | 147 s |
+| `anti_ring`    | depth 7  | **[ok]** no violation | 229 s |
+
+(Deeper bounds time out: the budget tuple-maps and the symbolic reachability fixpoint
+blow up the SMT search past these depths — a tool-capacity limit, not a found bug.)
+
 Adapter conformance (vs the **real** Python, live infra):
 - `test_conformance.py` — **22 passing**: 20 trace replays + per-account(20) & aggregate(24)
   cap boundaries against `budget.check_and_consume` on Redis.
 - `test_antiring_conformance.py` — real `_would_form_ring` vs the model's reachability on
   PostgreSQL (tree / cycle / disconnected graphs).
 
-## Honest gaps / scope
+## Running `quint verify` on Windows (how the bounds above were produced)
 
-- **`quint verify` (exhaustive, bounded) is not yet run**: Apalache needs **JDK ≥ 17**;
-  this host has JDK 1.8. Random `quint run` is `[ok]` but `[ok] ≠ proof`. Install
-  Temurin 17 then: `quint verify fleet_safety.qnt --invariant=inv_all`. The random
-  simulator also cannot reach the high real caps (20–100) within a bounded trace — the
-  cap boundaries are instead proven on the real code by the adapter and by the
-  deterministic `run` tests.
+`quint verify` needs a JVM for Apalache — **any JDK ≥ 17** (17 is the documented floor,
+not a target). We use **Temurin 25 LTS** (`C:\Program Files\Eclipse Adoptium\jdk-25.*`).
+Two Windows-specific snags and their fixes:
+
+1. **Apalache auto-download dies** (`Error unpacking .tgz: TypeError: terminated`) — Node's
+   fetch drops the large (~131 MB) tarball mid-stream behind the proxy/VPN. Fix: fetch it
+   with curl + resume and extract into Quint's cache:
+   ```sh
+   curl -L -C - --retry 10 --retry-all-errors -o apalache.tgz \
+     https://github.com/apalache-mc/apalache/releases/download/v0.56.1/apalache.tgz
+   tar xzf apalache.tgz -C ~/.quint/apalache-dist-0.56.1   # -> apalache/lib/apalache.jar
+   ```
+2. **`quint verify` then fails with `spawn EINVAL`** — Node ≥ 20 refuses to `spawn` the
+   `apalache-mc.bat` launcher without a shell (post-CVE-2024-27980). Fix: run the Apalache
+   gRPC server yourself and point Quint at it:
+   ```sh
+   export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-25.0.3.9-hotspot"
+   export PATH="$JAVA_HOME/bin:$PATH"
+   java -jar ~/.quint/apalache-dist-0.56.1/apalache/lib/apalache.jar server &   # port 8822
+   quint verify fleet_safety.qnt --invariant=inv_all --max-steps=7 --server-endpoint=localhost:8822
+   ```
+
+## Honest scope
+
+- Random `quint run` cannot reach the high real caps (20–100) within a bounded trace, so
+  the budget cap *boundaries* are pinned by the adapter + the deterministic `run` tests;
+  `quint verify` exhaustively covers the reachable depths in the table above.
 - **Model scope is the budget/lifecycle core.** FIFO, flood, ban appear as abstract
   transitions; their full worker-path wiring (advisory locks, escalation arithmetic,
   schedule/presence) is covered by the existing `fleet_manager/tests` suite and the
