@@ -20,6 +20,7 @@ from app.core import floodwait as fw
 from app.db.models import Account, ApiCredential, Task
 from app.services import geo_match, telemetry, working_hours
 from app.services.geo_match import RiskLevel, is_datacenter_asn
+from app.services.proxy_manager import ProxyManager
 from app.services.stateless_manager import StatelessManager
 from app.services.webhook_sender import WebhookSender
 from app.workers import _tg_errors as tg
@@ -508,6 +509,13 @@ async def run_task(
             )
             return {"error": "peer_id_invalid"}
 
+        except tg.CONNECTION_ERRORS as e:
+            # The proxy exit is bad/unreachable (a known residential-IP failure mode),
+            # not a Telegram rejection. Rotate the account's proxy to another port in the
+            # sticky range and defer for a quick retry; the deferred-scheduler cron will
+            # re-run this same task through the fresh exit (FR: proxy auto-rotation).
+            return await _rotate_proxy_and_defer(db, redis, task, account, e)
+
         except Exception as e:  # noqa: BLE001 — last-resort failure path
             task.status = TaskStatus.FAILED
             task.error_code = type(e).__name__
@@ -521,6 +529,62 @@ async def run_task(
 
         finally:
             await BaseTask.enqueue_next(account.id, db, redis)
+
+
+async def _rotate_proxy_and_defer(db, redis, task, account, exc) -> dict:
+    """Swap the account's proxy to another sticky port and defer the task for retry.
+
+    Bounded by PROXY_MAX_ROTATIONS rotations (tracked on task.retry_count); once the cycle
+    is exhausted the task is deferred for a longer cooldown and the counter reset, so a
+    real provider outage is retried periodically rather than hammered.
+    """
+    settings = get_settings()
+    proxy = account.proxy
+    old_url = proxy.url if proxy else None
+
+    if proxy is None or old_url is None:
+        # No proxy to rotate; fall back to a plain failure.
+        task.status = TaskStatus.FAILED
+        task.error_code = type(exc).__name__
+        await db.commit()
+        return {"error": str(exc)}
+
+    task.retry_count = (task.retry_count or 0) + 1
+    exhausted = task.retry_count > settings.PROXY_MAX_ROTATIONS
+
+    new_url = ProxyManager().rotate_port(old_url)
+    proxy.url = new_url
+
+    if exhausted:
+        backoff = settings.PROXY_ROTATE_COOLDOWN_SECONDS
+        task.retry_count = 0          # reset so the next cycle starts fresh
+        outcome = "cooldown"
+    else:
+        backoff = settings.PROXY_ROTATE_BACKOFF_SECONDS
+        outcome = "rotated"
+
+    until = _now() + timedelta(seconds=backoff)
+    task.status = TaskStatus.DEFERRED
+    task.deferred_until = until
+    task.error_code = "PROXY_ROTATED"
+
+    old_port = old_url.rpartition(":")[2]
+    new_port = new_url.rpartition(":")[2]
+    await telemetry.record_for_account(
+        db, account,
+        event_type=telemetry.PROXY_ROTATE,
+        action_type=task.task_type,
+        cause=f"{type(exc).__name__}:{old_port}->{new_port}",
+        outcome=outcome,
+        warmup_params=_warmup_snapshot(account),
+    )
+    await db.commit()
+    logger.warning(
+        "proxy_rotated account=%s task=%s %s->%s (%s) retry_in=%ss cause=%s",
+        account.id, task.id, old_port, new_port, outcome, backoff, type(exc).__name__,
+    )
+    return {"proxy_rotated": True, "from_port": old_port, "to_port": new_port,
+            "deferred_until": until.isoformat()}
 
 
 def _peer_id_invalid_types():

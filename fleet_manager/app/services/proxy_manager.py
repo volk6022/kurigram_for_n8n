@@ -61,6 +61,41 @@ class ProxyManager:
             return host, int(port), None, None
         return host_port, 8080, None, None
 
+    def rotate_port(
+        self,
+        url: str,
+        lo: Optional[int] = None,
+        hi: Optional[int] = None,
+        exclude: Optional[set[int]] = None,
+    ) -> str:
+        """Return `url` with its trailing `:port` swapped for a different port in
+        [lo, hi]. Only the port changes — the host/login (which carries the exit
+        country, e.g. `__cr.kz`) is preserved, so geo coherence is unaffected. Returns
+        the original url unchanged if it has no numeric port or no alternative exists.
+        """
+        import random
+
+        settings = get_settings()
+        lo = settings.PROXY_STICKY_PORT_MIN if lo is None else lo
+        hi = settings.PROXY_STICKY_PORT_MAX if hi is None else hi
+
+        base, sep, cur = url.rpartition(":")
+        if not sep:
+            return url
+        try:
+            cur_port = int(cur)
+        except ValueError:
+            return url
+
+        skip = set(exclude or ())
+        skip.add(cur_port)
+        choices = [p for p in range(lo, hi + 1) if p not in skip]
+        if not choices:  # everything excluded — allow any port but the current one
+            choices = [p for p in range(lo, hi + 1) if p != cur_port]
+        if not choices:
+            return url
+        return f"{base}:{random.choice(choices)}"
+
     async def geo_validate(
         self, url: str, phone_country: str, db
     ) -> tuple[GeoMatchValidator, str]:
