@@ -37,8 +37,11 @@ class Account(Base):
     api_credential_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("api_credentials.id"), nullable=False
     )
-    proxy_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("proxies.id"), nullable=False
+    # Nullable: a NULL proxy means "run on the host's own IP" (an intentional mode for
+    # a residential-IP box whose reputation beats the proxy pool). The worker path
+    # already tolerates account.proxy is None across geo/ASN/rotation gates.
+    proxy_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("proxies.id"), nullable=True
     )
     device_model: Mapped[str] = mapped_column(String(100), nullable=False)
     system_version: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -74,7 +77,7 @@ class Account(Base):
     api_credential: Mapped["ApiCredential"] = relationship(
         "ApiCredential", back_populates="accounts"
     )
-    proxy: Mapped["Proxy"] = relationship("Proxy", back_populates="accounts")
+    proxy: Mapped[Optional["Proxy"]] = relationship("Proxy", back_populates="accounts")
     tasks: Mapped[list["Task"]] = relationship("Task", back_populates="account")
 
 

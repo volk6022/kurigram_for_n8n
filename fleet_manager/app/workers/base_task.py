@@ -60,9 +60,13 @@ class BaseTask:
             logger.info("account_%s_not_runnable status=%s", account_id, account.status)
             return None
 
+        # No proxy => the account uses the host's own IP (an intentional mode for a
+        # residential-IP box). Pass an empty proxy_country so the geo gate has nothing
+        # to compare against and stays OK, rather than the "XX" sentinel which would
+        # read as a country mismatch and force the account to SLEEPING.
         geo_result = geo_match.GeoMatchValidator().validate(
             phone_country=account.phone_country,
-            proxy_country=account.proxy.country if account.proxy else "XX",
+            proxy_country=account.proxy.country if account.proxy else "",
         )
         if geo_result.risk == RiskLevel.CRITICAL:
             account.status = AccountStatus.SLEEPING

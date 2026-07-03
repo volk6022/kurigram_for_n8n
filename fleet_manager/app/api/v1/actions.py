@@ -115,10 +115,13 @@ async def create_action(
             detail=f"Account status is {account.status}",
         )
 
+    # No proxy => host IP mode; pass an empty proxy_country so the geo gate has nothing
+    # to compare against (the "XX" sentinel would read as a mismatch → SLEEPING). Mirrors
+    # the same fix in app/workers/base_task.prepare.
     validator = GeoMatchValidator()
     geo_result = validator.validate(
         phone_country=account.phone_country,
-        proxy_country=account.proxy.country if account.proxy else "XX",
+        proxy_country=account.proxy.country if account.proxy else "",
     )
 
     if geo_result.risk == RiskLevel.CRITICAL:
