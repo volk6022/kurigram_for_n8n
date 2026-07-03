@@ -255,12 +255,41 @@ async def _humanize_before(task_type: str, payload: dict) -> None:
     from app.services.humanizer import Humanizer
 
     h = Humanizer(clock=get_clock())
-    if task_type == "send_message":
-        await h.typing_delay(str(payload.get("text", "")))
-    elif task_type == "react":
+    # NB: send_message's typing delay is applied INSIDE its action (see
+    # humanize_typing_visible) so it can emit a real "typing…" indicator while the
+    # client is connected — doing it here would sleep the delay off-line and invisibly.
+    if task_type == "react":
         await h.reaction_delay()
     elif task_type in ("join_group", "invite_to_group"):
         await h.inter_action_delay()
+
+
+async def humanize_typing_visible(client, target, text: str) -> None:
+    """Show a real Telegram "typing…" indicator for the simulated typing duration.
+
+    Applied inside the send action (client connected) so the recipient actually sees
+    "typing…". Telegram auto-clears the typing action after ~5 s, so we re-emit it every
+    few seconds across the (Clock-scaled) typing time. Gated by HUMANIZE_ACTIONS; a
+    failure to send the indicator never blocks the real message.
+    """
+    if not get_settings().HUMANIZE_ACTIONS:
+        return
+    from pyrogram.enums import ChatAction
+
+    from app.services.humanizer import Humanizer
+
+    clock = get_clock()
+    total = Humanizer(clock=clock).typing_trace(str(text)).total_s
+    refresh = 4.0  # < Telegram's ~5 s typing-action expiry
+    remaining = total
+    while remaining > 0:
+        try:
+            await client.send_chat_action(target, ChatAction.TYPING)
+        except Exception:  # noqa: BLE001 — indicator is best-effort, never fatal
+            break
+        step = min(refresh, remaining)
+        await clock.sleep(step)
+        remaining -= step
 
 
 async def _consume_write_budget(redis, db, account, task_type: str):
