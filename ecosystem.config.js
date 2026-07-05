@@ -58,5 +58,13 @@ module.exports = {
       "-m arq app.workers.arq_settings.WorkerSettings",
       "worker"
     ),
+    // Real-time monitoring: connects the active-account shard, forwards every incoming
+    // message/channel post to n8n (Feature 005). One shard process on current hardware
+    // (≤75 sessions); Docker/pm2 restarts it and it reclaims its shard on startup.
+    uvProcess(
+      "fleet-watcher",
+      "-m app.watchers.watcher_process",
+      "watcher"
+    ),
   ],
 };
