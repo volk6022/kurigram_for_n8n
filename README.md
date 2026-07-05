@@ -116,7 +116,7 @@ Each rotation is recorded as a `proxy_rotate` telemetry event.
 
 ```bash
 # from the repo root (after `uv sync` + alembic upgrade + docker compose up -d postgres redis)
-pm2 start ecosystem.config.js     # starts fleet-gateway (:8000) + fleet-worker
+pm2 start ecosystem.config.js     # starts fleet-gateway (:8010) + fleet-worker + fleet-watcher
 pm2 status
 pm2 logs fleet-worker
 pm2 restart all      # / pm2 stop all / pm2 delete all
@@ -133,9 +133,9 @@ day (currently a non-outbound `get_me` touch). Accounts onboard as `warmup` and 
 Quick health check:
 
 ```bash
-curl -H "X-API-Key: <API_KEY>" http://localhost:8000/v1/fleet/status
+curl -H "X-API-Key: <API_KEY>" http://localhost:8010/v1/fleet/status
 # {"accounts":{"warmup":2}}
-# open http://localhost:8000/docs
+# open http://localhost:8010/docs
 ```
 
 ## Tests

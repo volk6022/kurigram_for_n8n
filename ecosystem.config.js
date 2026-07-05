@@ -50,7 +50,9 @@ module.exports = {
   apps: [
     uvProcess(
       "fleet-gateway",
-      "-m uvicorn app.main:app --host 0.0.0.0 --port 8000",
+      // Host port 8000 is owned by another prod app on this shared machine
+      // (src.api.main); the fleet gateway uses 8010 to avoid the bind conflict.
+      "-m uvicorn app.main:app --host 0.0.0.0 --port 8010",
       "gateway"
     ),
     uvProcess(
