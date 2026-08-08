@@ -148,7 +148,9 @@ async def create_action(
         proxy_country=account.proxy.country if account.proxy else "",
     )
 
-    if geo_result.risk == RiskLevel.CRITICAL:
+    if geo_result.risk == RiskLevel.CRITICAL and account.geo_override:
+        pass  # acknowledged at onboarding; the worker logs each occurrence
+    elif geo_result.risk == RiskLevel.CRITICAL:
         account.status = AccountStatus.SLEEPING
         await db.commit()
 

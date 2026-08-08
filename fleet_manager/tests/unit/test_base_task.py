@@ -16,6 +16,7 @@ def _make_account(
     work_start=9,
     work_end=22,
     tz_offset=10800,
+    geo_override=False,
 ):
     proxy = MagicMock()
     proxy.country = proxy_country
@@ -28,6 +29,9 @@ def _make_account(
     account.work_start = work_start
     account.work_end = work_end
     account.proxy.tz_offset = tz_offset
+    # A MagicMock attribute is truthy, so the geo-override branch would be
+    # taken by accident; the double has to state the default explicitly.
+    account.geo_override = geo_override
     return account
 
 

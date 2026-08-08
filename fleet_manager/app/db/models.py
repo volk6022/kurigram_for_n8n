@@ -50,6 +50,17 @@ class Account(Base):
     system_lang_code: Mapped[str] = mapped_column(String(10), nullable=False)
     work_start: Mapped[int] = mapped_column(Integer, nullable=False, default=8)
     work_end: Mapped[int] = mapped_column(Integer, nullable=False, default=22)
+    # Acknowledged phone/proxy country divergence. The geo gate compares the two
+    # strictly and sleeps the account on any mismatch, which is the right default. But
+    # a fleet bought as a batch has numbers from whatever countries the seller had,
+    # while the operator may deliberately run them all behind one stable ISP exit —
+    # the exit's *stability* matters more than its country. This flag records that the
+    # divergence is intentional for THIS account, so the gate stays armed everywhere
+    # else instead of being weakened globally or, worse, worked around by writing a
+    # false country onto the proxy row.
+    geo_override: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     flood_until: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

@@ -67,7 +67,16 @@ class BaseTask:
             phone_country=account.phone_country,
             proxy_country=account.proxy.country if account.proxy else "",
         )
-        if geo_result.risk == RiskLevel.CRITICAL:
+        if geo_result.risk == RiskLevel.CRITICAL and account.geo_override:
+            # Divergence acknowledged at onboarding for this account (see
+            # Account.geo_override). Log every time so it stays visible in the fleet
+            # logs rather than becoming an invisible permanent exemption.
+            logger.warning(
+                "geo_mismatch_overridden account=%s phone=%s proxy=%s",
+                account_id, account.phone_country,
+                account.proxy.country if account.proxy else "-",
+            )
+        elif geo_result.risk == RiskLevel.CRITICAL:
             account.status = AccountStatus.SLEEPING
             await db.commit()
             await _webhook(
