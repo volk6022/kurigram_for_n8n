@@ -234,6 +234,8 @@ TARGET_KIND = {
     "resolve_username": "peer",
     "get_chat_info": "peer",
     "get_chat_history": "channel",
+    "get_chat_admins": "peer",
+    "get_dialogs": "account",
 }
 
 

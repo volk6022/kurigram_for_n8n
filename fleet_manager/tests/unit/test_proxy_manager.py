@@ -31,11 +31,11 @@ def test_parse_proxy_url_no_auth(manager):
 
 
 def test_parse_proxy_url_socks5_with_underscore_login(manager):
-    # socks5 scheme + provider login encoding the exit country (puls-proxy style).
+    # socks5 scheme + provider login encoding the exit country (residential proxy provider style).
     host, port, user, pw = manager.parse_proxy_url(
-        "socks5://abc__cr.us:secret@np.puls-proxy.com:11000"
+        "socks5://abc__cr.us:secret@proxy-host.example.com:11000"
     )
-    assert host == "np.puls-proxy.com" and port == 11000
+    assert host == "proxy-host.example.com" and port == 11000
     assert user == "abc__cr.us" and pw == "secret"
 
 
@@ -159,13 +159,13 @@ async def test_assign_reserve_returns_none_if_account_missing_phone_country(mana
 
 # ── rotate_port (proxy auto-rotation on a bad sticky IP) ─────────────────────
 
-_STICKY = "http://login__cr.kz;sessttl.60:pw@np.puls-proxy.com:11000"
+_STICKY = "http://login__cr.kz;sessttl.60:pw@proxy-host.example.com:11000"
 
 
 def test_rotate_port_changes_only_port_and_keeps_country(manager):
     new = manager.rotate_port(_STICKY, lo=11000, hi=11019)
     assert new != _STICKY
-    assert new.startswith("http://login__cr.kz;sessttl.60:pw@np.puls-proxy.com:")
+    assert new.startswith("http://login__cr.kz;sessttl.60:pw@proxy-host.example.com:")
     assert int(new.rpartition(":")[2]) != 11000
     # login hint preserved -> exit country unchanged
     assert manager.resolve_country(new) == "KZ"

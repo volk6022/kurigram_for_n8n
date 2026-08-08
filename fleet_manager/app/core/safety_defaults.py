@@ -107,12 +107,17 @@ PREMIUM_CEILINGS = {
 }
 
 # Per-account daily caps for READ-only research actions (docs/research-agent-actions.md
-# §4.1). Reads are warmup-exempt (no behavioural footprint) but still budgeted so a
-# bursty enrichment/monitoring run can never flood the fleet. get_chat_history is the
-# heaviest (a tail of posts) → smallest budget.
+# §4.1, contract §5). Reads are warmup-exempt (no behavioural footprint) but still
+# budgeted so a bursty enrichment/monitoring run can never flood the fleet.
+#
+# get_chat_history was raised 80 -> 2000: a live measurement showed ~9000 messages/day
+# in one active discussion group alone; at 80 calls/day x 50 msgs/call, backfilling a
+# single group's past year would have taken two years.
 READ_LIMITS = {
     "resolve_username": 100,
     "get_chat_info": 200,
-    "get_chat_history": 80,
+    "get_chat_history": 2000,
     "search_public_chat": 50,
+    "get_chat_admins": 100,
+    "get_dialogs": 50,
 }
