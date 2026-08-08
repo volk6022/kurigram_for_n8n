@@ -1,7 +1,7 @@
 import logging
 
-from app.services.webhook_sender import WebhookSender
 from app.core.config import get_settings
+from app.services.webhook_queue import enqueue_webhook
 from app.db.redis_client import peer_cache_set, seen_message_setnx
 from app.watchers._message_payload import build_incoming_message_payload
 
@@ -75,10 +75,12 @@ class UpdateHandler:
                     if resolved_chat and redis_conn is not None:
                         await peer_cache_set(redis_conn, str(chat_id), chat_id)
 
-                await session.commit()
-
-            target_url = webhook_url or settings.N8N_SYSTEM_WEBHOOK_URL
-            await WebhookSender().send(delivery_id=0, url=target_url, payload=payload)
+                # Queue the forward inside the same session: delivery is durable before
+                # this returns, but the HTTP call is not awaited here. Inline delivery
+                # retried for 450 s, which on a busy discussion group would have stalled
+                # the update handler behind one unreachable receiver.
+                target_url = webhook_url or settings.N8N_SYSTEM_WEBHOOK_URL
+                await enqueue_webhook(session, target_url, payload)
 
             logger.info(
                 f"message_webhook_sent account={account_id} chat={chat_id} "

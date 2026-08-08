@@ -202,16 +202,7 @@ async def create_account(request: OnboardRequest, db: deps.GetDB, api_key: deps.
     }
 
 
-@router.get("/{account_id}")
-async def get_account(account_id: int, db: deps.GetDB, api_key: deps.VerifyAPIKey):
-    account = (
-        await db.execute(
-            select(Account).options(selectinload(Account.proxy)).where(Account.id == account_id)
-        )
-    ).scalar_one_or_none()
-    if not account:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
-
+def _account_view(account: Account) -> dict:
     return {
         "account_id": account.id,
         "phone": account.phone,
@@ -229,6 +220,32 @@ async def get_account(account_id: int, db: deps.GetDB, api_key: deps.VerifyAPIKe
         if account.proxy
         else None,
     }
+
+
+@router.get("/")
+async def list_accounts(db: deps.GetDB, api_key: deps.VerifyAPIKey):
+    """The whole fleet in one call. `GET /v1/accounts/{id}` could only be used by a
+    caller that already knew the ids, so an operator UI had no way to enumerate the
+    fleet without reading the instance's database directly."""
+    rows = (
+        await db.execute(
+            select(Account).options(selectinload(Account.proxy)).order_by(Account.id)
+        )
+    ).scalars().all()
+    return {"count": len(rows), "accounts": [_account_view(a) for a in rows]}
+
+
+@router.get("/{account_id}")
+async def get_account(account_id: int, db: deps.GetDB, api_key: deps.VerifyAPIKey):
+    account = (
+        await db.execute(
+            select(Account).options(selectinload(Account.proxy)).where(Account.id == account_id)
+        )
+    ).scalar_one_or_none()
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
+
+    return _account_view(account)
 
 
 @router.put("/{account_id}/proxy")

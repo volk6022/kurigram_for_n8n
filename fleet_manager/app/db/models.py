@@ -68,10 +68,10 @@ class Account(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()", onupdate=func.now()
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
     api_credential: Mapped["ApiCredential"] = relationship(
@@ -89,7 +89,7 @@ class ApiCredential(Base):
     api_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     account_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
 
     accounts: Mapped[list["Account"]] = relationship(
@@ -109,7 +109,7 @@ class Proxy(Base):
     state: Mapped[str] = mapped_column(String(20), nullable=False, default="reserve")
     is_healthy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
 
     accounts: Mapped[list["Account"]] = relationship("Account", back_populates="proxy")
@@ -138,10 +138,10 @@ class Task(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()", onupdate=func.now()
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
     account: Mapped["Account"] = relationship("Account", back_populates="tasks")
@@ -166,7 +166,7 @@ class WebhookDelivery(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
 
 
@@ -181,10 +181,10 @@ class GlobalPeer(Base):
     last_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()", onupdate=func.now()
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
 
@@ -206,7 +206,7 @@ class PeerAccessHash(Base):
     access_hash: Mapped[int] = mapped_column(BigInteger, nullable=False)
     is_min: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     obtained_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
 
 
@@ -225,7 +225,7 @@ class WarmupCrossPair(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
 
     source_account: Mapped["Account"] = relationship(
@@ -260,7 +260,7 @@ class TelemetryEvent(Base):
     outcome: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     warmup_params: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default="now()"
+        DateTime(timezone=True), server_default=func.now()
     )
 
     __table_args__ = (

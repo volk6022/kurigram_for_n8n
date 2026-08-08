@@ -22,7 +22,6 @@ from app.services import geo_match, telemetry, working_hours
 from app.services.geo_match import RiskLevel, is_datacenter_asn
 from app.services.proxy_manager import ProxyManager
 from app.services.stateless_manager import StatelessManager
-from app.services.webhook_sender import WebhookSender
 from app.workers import _tg_errors as tg
 
 logger = logging.getLogger(__name__)
@@ -71,10 +70,10 @@ class BaseTask:
         if geo_result.risk == RiskLevel.CRITICAL:
             account.status = AccountStatus.SLEEPING
             await db.commit()
-            await WebhookSender().send(
-                delivery_id=0,
-                url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
-                payload={"event": "geo_reject", "account_id": account_id},
+            await _webhook(
+                get_settings().N8N_SYSTEM_WEBHOOK_URL,
+                {"event": "geo_reject", "account_id": account_id},
+                db=db,
             )
             return None
 
@@ -89,14 +88,14 @@ class BaseTask:
         ):
             account.status = AccountStatus.SLEEPING
             await db.commit()
-            await WebhookSender().send(
-                delivery_id=0,
-                url=get_settings().N8N_SYSTEM_WEBHOOK_URL,
-                payload={
+            await _webhook(
+                get_settings().N8N_SYSTEM_WEBHOOK_URL,
+                {
                     "event": "asn_block",
                     "account_id": account_id,
                     "asn": account.proxy.asn,
                 },
+                db=db,
             )
             return None
 
@@ -190,10 +189,19 @@ class BaseTask:
             await redis.enqueue_job(next_task.task_type, task_id=next_task.id)
 
 
-async def _webhook(url: Optional[str], payload: dict, task_id: int = 0) -> None:
-    if not url:
+async def _webhook(url: Optional[str], payload: dict, task_id: int = 0, db=None) -> None:
+    """Queue the webhook; never deliver it inline.
+
+    This used to `await WebhookSender().send(...)`, whose backoff sums to 450 s, right
+    inside the job — so one unreachable receiver held the worker slot for seven and a
+    half minutes and a system webhook pointing at a name that did not resolve slowed the
+    whole fleet. Delivery and retries now live in the `deliver_webhook` worker.
+    """
+    if not url or db is None:
         return
-    await WebhookSender().send(delivery_id=task_id, url=url, payload=payload)
+    from app.services.webhook_queue import enqueue_webhook
+
+    await enqueue_webhook(db, url, payload)
 
 
 async def _read_budget_exceeded(redis, account_id: int, read_action: str) -> bool:
@@ -455,6 +463,7 @@ async def run_task(
                 task.webhook_url,
                 {"event": "task_complete", "task_id": task.external_id, "result": result},
                 task.id,
+                db,
             )
             return result or {}
 
@@ -500,6 +509,7 @@ async def run_task(
                     "flood_until": until.isoformat(),
                 },
                 task.id,
+                db,
             )
             return {"flood_until": until.isoformat()}
 
@@ -529,6 +539,7 @@ async def run_task(
                     "reason": account.ban_reason,
                 },
                 task.id,
+                db,
             )
             return {"banned": True, "reason": account.ban_reason}
 
@@ -541,6 +552,7 @@ async def run_task(
                 task.webhook_url,
                 {"event": "task_failed", "task_id": task.external_id, "error_code": "PEER_ID_INVALID"},
                 task.id,
+                db,
             )
             return {"error": "peer_id_invalid"}
 
@@ -559,6 +571,7 @@ async def run_task(
                 task.webhook_url,
                 {"event": "task_failed", "task_id": task.external_id, "error_code": task.error_code},
                 task.id,
+                db,
             )
             return {"error": str(e)}
 

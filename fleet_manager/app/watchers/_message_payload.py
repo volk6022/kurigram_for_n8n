@@ -44,6 +44,15 @@ def build_incoming_message_payload(account_id: int, message) -> dict:
 
     date = getattr(message, "date", None)
 
+    # Thread root: `message_thread_id` is populated for forums only, while a comment in
+    # a (non-forum) linked discussion group carries `reply_to_top_message_id` instead.
+    # Same precedence as `app.workers._read_helpers.build_post` — history and realtime
+    # land in one table downstream, so the two paths must agree field for field.
+    message_thread_id = (
+        getattr(message, "message_thread_id", None)
+        or getattr(message, "reply_to_top_message_id", None)
+    )
+
     return {
         "event": "incoming_message",
         "account_id": account_id,
@@ -59,4 +68,15 @@ def build_incoming_message_payload(account_id: int, message) -> dict:
         "is_channel_post": chat_type == "channel",
         "sender_username": getattr(from_user, "username", None),
         "sender_chat_id": getattr(sender_chat, "id", None),
+        # Thread/author enrichment: a lead-gen consumer has to tell a human's comment
+        # apart from the linked channel's post auto-relayed into the discussion group,
+        # and has to know which thread it belongs to. kurigram spells the forward flag
+        # `automatic_forward`, with no `is_` prefix — reading the prefixed name yields
+        # False forever and silently erases the distinction.
+        "from_first_name": getattr(from_user, "first_name", None),
+        "from_last_name": getattr(from_user, "last_name", None),
+        "from_is_bot": bool(getattr(from_user, "is_bot", False) or False),
+        "reply_to_message_id": getattr(message, "reply_to_message_id", None),
+        "message_thread_id": message_thread_id,
+        "is_automatic_forward": bool(getattr(message, "automatic_forward", False) or False),
     }

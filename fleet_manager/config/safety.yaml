@@ -42,16 +42,20 @@ warmup_schedules:
       basic:        {days: 12, actions: [react, cross_message_reply, read]}
       intermediate: {days: 14, actions: [join_group, react, cross_message_reply]}
       ready:        {days: 12, actions: [invite_to_group, send_message]}
-  # Bench profile: zero-day tiers so a service_testing account can be created `active`
-  # outright yet still graduate tiers on the first warmup_tick instead of stalling
-  # forever (see app/core/safety_defaults.py for the matching in-code default).
+  # Bench profile: zero-day tiers, and every tier permits every action. A bench
+  # account is created `fresh` and nothing promotes it before the first warmup_tick,
+  # so a tier-gated list would refuse the very actions a bench run exists to exercise
+  # (join_group came back 409 this way). Ban-safety here rests on the daily caps
+  # below, not on the warmup ladder. Matches app/core/safety_defaults.py.
   service_testing:
     total_days: 0
     tiers:
-      fresh:        {days: 0, actions: [profile_setup]}
-      basic:        {days: 0, actions: [react, read]}
-      intermediate: {days: 0, actions: [react, read]}
-      ready:        {days: 0, actions: [react, send_message]}
+      fresh:        &bench_actions
+        days: 0
+        actions: [profile_setup, subscribe_channels, read, forward, react, join_group, invite_to_group, cross_message_reply, send_message]
+      basic:        *bench_actions
+      intermediate: *bench_actions
+      ready:        *bench_actions
 
 # Per-use-case daily caps (research R5 / KB-derived; tune per cohort).
 # 0 == the action is not part of that use-case's normal behaviour.
