@@ -170,4 +170,8 @@ def active_summary() -> dict:
         "use_cases": sorted(ws.keys()),
         "warmup_totals": {uc: v.get("total_days") for uc, v in ws.items()},
         "rate_limit_use_cases": sorted(cfg["rate_limits"].keys()),
+        # Effective read caps, verbatim. The summary used to name only the write-side
+        # use_cases, so the one number an operator most often needs to confirm after a
+        # reload -- "did my read budget actually take?" -- was unanswerable over the API.
+        "read_limits": dict(cfg["read_limits"]),
     }
